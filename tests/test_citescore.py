@@ -88,6 +88,11 @@ class Decide(unittest.TestCase):
         tex = C.section_tex(lambda t: t, {"ok": "\\citeok", "red": "\\citebad", "pink": "\\citemis"})
         self.assertIn("How cites were scored", tex)
         self.assertIn("\\pageref{citemark-0}", tex)
+        md = C.section_md(lambda t: t)                # the note: the same, as nested lists
+        self.assertEqual(md[0], "## How cites were scored")
+        self.assertIn("- **494 U.S. 872** — green", md)
+        self.assertIn("    - **+8** A", md)
+        self.assertIn("        - −6 the name written fits neither party: it is x", md)
 
 
 class Jouppi(unittest.TestCase):

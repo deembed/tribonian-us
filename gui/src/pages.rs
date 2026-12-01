@@ -2209,7 +2209,7 @@ pub fn law_checkboxes(ui: &mut egui::Ui, app: &mut App, what: &str) {
     ));
     ui.checkbox(&mut app.cite_audit, "Print the cite audit").on_hover_text(format!(
         "end the PDF and the note with the cite audit: Citing issues (cites whose case is found but the cite does not \
-         fit it), Cites not resolved, and How cites were scored (the PDF only: each unsettled cite's candidates and their \
+         fit it), Cites not resolved, and How cites were scored (each unsettled cite's candidates and their \
          points). Off: --no-cite-audit; the {what}'s cites are still tinted."
     ));
 }

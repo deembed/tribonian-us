@@ -141,7 +141,9 @@ def section_tex(esc):
 
 def section_md(esc):
     """The note's '## Citing issues' and '## Cites not resolved': the PDF's pink, red and orange cites, once each with
-    their reason and count. Call after the PDF's render (the marks are registered as it renders). [] when none."""
+    their reason and count; then citescore's '## How cites were scored'. Call after the PDF's render (the marks are
+    registered as it renders). [] when none."""
+    from tribonian import citescore
     if not CITE_MARKS or not AUDIT or not _REG:
         return []
     L = []
@@ -156,4 +158,4 @@ def section_md(esc):
                 L += ["- %s%s%s" % (esc(t), " — *%s*" % esc(r) if r else "", " ×%d" % len(labs) if len(labs) > 1 else "")
                       for (t, r), labs in sorted(seen.items(), key=lambda kv: kv[0][0].lower())]
                 L.append("")
-    return L
+    return L + citescore.section_md(esc)

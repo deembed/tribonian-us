@@ -217,3 +217,32 @@ def section_tex(esc, macro):
             out.append("{\\scriptsize\\quad and %d more, lower\\par}" % (len(v.cands) - 6))
         out.append("\\vspace{3pt}")
     return "\n".join(out) + "\n"
+
+
+def section_md(esc):
+    """The note's '## How cites were scored': the same as the PDF's, as nested lists. [] when none."""
+    if not _AUDIT:
+        return []
+    groups = {}
+    for text, v in _AUDIT:
+        key = (text, v.status, v.why, tuple((c.name, c.score) for c in v.cands))
+        groups.setdefault(key, [text, v, 0])[2] += 1
+    pts = lambda n: ("+%d" % n) if n >= 0 else "−%d" % -n
+    L = ["## How cites were scored", "",
+         "*Each cite whose result is not plain: not green, or green over other candidates, or with a line against it. "
+         "Every candidate the cite could be, best first, with the evidence for (+) and against (−) it. A candidate is "
+         "the cite's when it scores %d or more and leads the next by %d or more; citation count only orders a tie "
+         "(×n: how many times).*" % (THRESHOLD, MARGIN), ""]
+    for text, v, n in sorted(groups.values(), key=lambda g: (g[1].status == "ok", g[0].lower())):
+        L.append("- **%s** — %s%s%s" % (esc(text), STATUS.get(v.status, v.status), ": *%s*" % esc(v.why) if v.why else "",
+                                       " ×%d" % n if n > 1 else ""))
+        if not v.cands:
+            L.append("    - no candidate: nothing found")
+        for c in v.cands[:6]:
+            L.append("    - **%s** %s%s" % (pts(c.score), esc(c.name or str(c.target)),
+                                           " (cited %d %s)" % (c.cites, "time" if c.cites == 1 else "times") if c.cites else ""))
+            L += ["        - %s %s" % (pts(p), esc(t)) for p, t, _ in c.lines]
+        if len(v.cands) > 6:
+            L.append("    - and %d more, lower" % (len(v.cands) - 6))
+    L.append("")
+    return L
