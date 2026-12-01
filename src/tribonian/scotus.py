@@ -881,11 +881,14 @@ def resolve(con, vol, rep, page, before=""):
     if len(rows) <= 1:
         return rows[0][0] if rows else None
     near = set(re.findall(r"[a-z]{4,}", before.lower()))
-    def score(r):
+    written = written_name(before)              # the name right before the cite outranks stray words further back
+    def score(r):                               # ("proportionality-free" is not Arizona Free Enterprise Club)
         words = set(re.findall(r"[a-z]{4,}", (r[1] or "").lower())) - {"united", "states", "america", "company", "corporation"}
-        return (len(words & near), r[2] or 0)
+        names = _ascii(r[1] or "").lower()
+        fits = bool(written) and all(any(party_has(w, names) for w in side) for side in written)
+        return (fits, len(words & near), r[2] or 0)
     best = max(rows, key=score)
-    return best[0] if score(best)[0] or len({r[1] for r in rows}) == 1 else (
+    return best[0] if score(best)[0] or score(best)[1] or len({r[1] for r in rows}) == 1 else (
         best[0] if len(rows) == 2 and SequenceMatcher(None, rows[0][1] or "", rows[1][1] or "").ratio() > 0.6 else None)
 
 
