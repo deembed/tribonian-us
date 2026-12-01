@@ -876,7 +876,7 @@ def resolve(con, vol, rep, page, before=""):
     if key not in _RESOLVED:
         rows = con.execute("SELECT DISTINCT c.id, c.case_name, c.citation_count FROM cites t JOIN clusters c ON c.id = t.cluster_id "
                            "WHERE t.volume=? AND t.reporter=? AND t.page=?", key).fetchall()
-        _RESOLVED[key] = rows
+        _RESOLVED[key] = rows or parallel_page(con, vol, rep, page)
     rows = _RESOLVED[key]
     if len(rows) <= 1:
         return rows[0][0] if rows else None
@@ -888,8 +888,23 @@ def resolve(con, vol, rep, page, before=""):
         fits = bool(written) and all(any(party_has(w, names) for w in side) for side in written)
         return (fits, len(words & near), r[2] or 0)
     best = max(rows, key=score)
+    if not any(score(best)[:2]):                 # two digitizations, one named by its docket number or not at all
+        real = [r for r in rows if (r[1] or "").strip() and not re.match(r"Nos?\.\s", r[1])]
+        if real and len({r[1] for r in real}) == 1:
+            return max(real, key=lambda r: r[2] or 0)[0]
     return best[0] if score(best)[0] or score(best)[1] or len({r[1] for r in rows}) == 1 else (
         best[0] if len(rows) == 2 and SequenceMatcher(None, rows[0][1] or "", rows[1][1] or "").ratio() > 0.6 else None)
+
+
+def parallel_page(con, vol, rep, page):
+    """An early case cited by its volume in one series and its page in the other ("Jones v. Commonwealth, 5 Va. 555":
+    5 Va. is 1 Call, and 555 is 1 Call's page; CourtListener has it as 5 Va. 482 and 1 Call 555): the case with a cite
+    in that volume and, in another reporter, one at that page. Cases before 1880 only, so a modern reporter's
+    parallel cites never stand in."""
+    rows = con.execute("SELECT DISTINCT c.id, c.case_name, c.citation_count FROM cites a JOIN cites b ON b.cluster_id = a.cluster_id "
+                       "JOIN clusters c ON c.id = a.cluster_id WHERE a.volume=? AND a.reporter=? AND b.page=? AND b.reporter != ? "
+                       "AND c.date_filed < '1880'", (vol, rep, page, rep)).fetchall()
+    return rows
 
 
 # ---------------------------------------------------------------- by name, when the citation is not in the data
@@ -933,19 +948,30 @@ def unpage(text):
     return " ".join(re.sub(r"\[\*\d+a?\]", " ", text).split())
 
 
+# A first party's words after its first word: a number ("Robson 200"), and a corporate suffix after a comma (", LLC").
+PARTY_MORE = r"(?:\s+(?:of|the|and|for|&|de|la|ex|rel\.|[A-Z0-9$][\w.'’&$-]*)|,\s+(?:LLC|L\.L\.C\.|Inc\.|Ltd\.|L\.P\.|P\.A\.|Co\.|Corp\.|N\.A\.))"
+LEAD_RE = re.compile(r"\b(?:[A-Za-z]{4,}|[A-Z]{2,})\.\s+|\b(?:See|Cf\.|Compare|Accord|But|E\.g\.,|Applying|Following|Citing|Under)\s+")
+
+
+def first_party(text):
+    """The first party alone: a sentence end or a signal before it is not part of the name ('… a DUI. See United
+    States' -> 'United States'; 'Applying United States' -> 'United States'; '… in Carlson. Martinez' -> 'Martinez')."""
+    return LEAD_RE.split(text)[-1]
+
+
 def name_words(before):
     """The words of the case name that ends just before a cite: 'See Schwarz v. Meinberg, ' -> ['schwarz', 'meinberg'];
     a short form 'Iqbal, ' -> ['iqbal']. None when there is no name next to the cite."""
     b = _ascii(" ".join(before.split()))
     last = None
-    for m in re.finditer(r"([A-Z][\w.'&-]*(?:\s+(?:of|the|and|&|de|la|[A-Z][\w.'&-]*)){0,5})\s+v\.\s+([A-Z][^,;()]{1,80}?),", b):
+    for m in re.finditer(r"([A-Z][\w.'&-]*%s{0,5})\s+v\.\s+([A-Z$0-9][^,;()]{1,80}?)," % PARTY_MORE, b):
         last = m
     short = re.search(r"([A-Z][\w'-]{2,}),\s*$", b)
     if last and short and re.search(r"[.;]\s+(?:See\s+|see\s+|Cf\.\s+|But\s+|Accord\s+|E\.g\.,\s+)?[A-Z(]", b[last.end():]):
         last = None                                  # "Brown v. Bd., 347 U.S. 483 (1954). Smith, 494 U.S. at 890": Smith's
     if last and len(b) - last.end() <= (360 if history(b) else 80):   # room for a docket number or a parallel cite
         # a sentence ends inside the first party ("… in Carlson. Martinez v. …"): keep what follows it
-        text = re.split(r"\b[A-Za-z]{4,}\.\s+", last.group(1))[-1] + " " + last.group(2)
+        text = first_party(last.group(1)) + " " + last.group(2)
     else:
         m = re.search(r"([A-Z][\w'-]{2,}),\s*$", b)     # a short form: "Iqbal, 556 U.S. at 676"
         if not m:
@@ -1099,14 +1125,22 @@ def resolve_name(con, vol, rep, page, before, after):
         return _NAMED[key]
     if courts is None:
         return _NAMED[key]
-    rows = con.execute("SELECT c.id, c.case_name, c.citation_count, d.court_id FROM clusters c LEFT JOIN dockets d ON d.id = c.docket_id "
-                       "WHERE c.date_filed BETWEEN ? AND ? AND c.case_name LIKE ?",
-                       (lo, hi, "%" + max(words, key=len) + "%")).fetchall()
-    rows = [r for r in rows if (not courts or r[3] in courts) and all(party_has(w, _ascii(r[1]).lower()) for w in words)]
+    for w in sorted(set(words), key=len, reverse=True):   # longest first: "Servs." finds no "Services"; "Russo" does
+        rows = con.execute("SELECT c.id, c.case_name, c.citation_count, d.court_id FROM clusters c LEFT JOIN dockets d ON d.id = c.docket_id "
+                           "WHERE c.date_filed BETWEEN ? AND ? AND c.case_name LIKE ?", (lo, hi, "%" + w + "%")).fetchall()
+        rows = [r for r in rows if (not courts or r[3] in courts) and all(party_has(w, _ascii(r[1]).lower()) for w in words)]
+        if rows:
+            break
     good, wrong = [], []
     for r in rows:
         there = con.execute("SELECT volume, page FROM cites WHERE cluster_id=? AND reporter=?", (r[0], rep)).fetchall()
         (wrong if there else good).append((r, there))
+    for r, there in wrong:                         # the written page in a parallel series: "Bullock v. Goodall, 7 Va.
+        if any(p == page for _, p in there) or con.execute(   # 44" is CourtListener's "3 Va. 44" (3 Call)
+                "SELECT 1 FROM cites WHERE cluster_id=? AND page=? AND reporter NOT LIKE '%WL%' AND reporter NOT LIKE '%LEXIS%'",
+                (r[0], page)).fetchone():
+            _NAMED[key] = (r[0], "")
+            return _NAMED[key]
     if not good and wrong:
         r, there = wrong[0]
         _NAMED[key] = (None, "%s is at %s" % (r[1], "; ".join("%s %s %s" % (v, rep, p) for v, p in there)))
@@ -1125,7 +1159,7 @@ def resolve_name(con, vol, rep, page, before, after):
 # ---------------------------------------------------------------- checks on a cite found by its citation
 # The citation table says which case a cite is; these say whether the text agrees: the name written before it, and a
 # pin page inside the case. A cite that fails one is a likely miscite (red, with the reason), not a match.
-NAMED_CITE_RE = re.compile(r"(?:([A-Z][\w.'’&-]*(?:\s+(?:of|the|and|for|&|de|la|ex|rel\.|[A-Z][\w.'’&-]*)){0,7})\s+v\.\s+((?:(?!\sv\.\s)[^,;()]){1,80})"
+NAMED_CITE_RE = re.compile(r"(?:([A-Z][\w.'’&-]*" + PARTY_MORE + r"{0,7})\s+v\.\s+((?:(?!\sv\.\s)[^,;()]){1,80})"
                            r"|\b(?:In re|Ex parte|In the Matter of|Matter of)\s+([^,;()]{1,80})),\s*"
                            r"(?:\d{1,4}\s+[^,;()]{1,25}?\s+\d{1,7}(?:,\s*\d{1,6}(?:[-–]\d+)?)?,\s*)?$")
 _NAMES, _STARTS = {}, {}
@@ -1138,7 +1172,7 @@ def written_name(before):
     m = NAMED_CITE_RE.search(_ascii(" ".join(before.split()))[-260:])
     if not m:
         return None
-    sides = [m.group(3)] if m.group(3) else [re.split(r"\b[A-Za-z]{4,}\.\s+", m.group(1))[-1], m.group(2)]
+    sides = [m.group(3)] if m.group(3) else [first_party(m.group(1)), m.group(2)]
     words = [[w for w in re.findall(r"[a-z]{3,}", t.lower()) if w not in NAME_STOP] for t in sides]
     words = [ws for ws in words if ws]
     return words or None
@@ -1191,6 +1225,10 @@ def party_has(word, names):
         return True
     if 2 <= len(word) <= 5 and any(_abbrev(word, t) for t in re.findall(r"[a-z]{4,}", names)):
         return True
+    if 3 <= len(word) <= 6:                      # a caption cut short ("Serrano v. U.S. Customs and Border" for CBP):
+        toks = [t for t in re.findall(r"[a-z]+", names) if t not in ACRO_SKIP]   # its last words' initials, one short
+        if any(word[:-1] == "".join(t[0] for t in toks[-k:]) for k in range(2, min(len(word), len(toks) + 1))):
+            return True
     return len(word) >= 5 and any(abs(len(t) - len(word)) <= 2 and SequenceMatcher(None, word, t).ratio() >= 0.7
                                   for t in re.findall(r"[a-z]{4,}", names))
 
@@ -1289,11 +1327,15 @@ def named_instead(con, vol, rep, page, before, after, wrong):
 
 
 def _starts(con, vol, rep):
-    """Every case's first page in one volume of a reporter, sorted (cached)."""
+    """Every case's first page in one volume of a reporter, with its name, sorted (cached). A cite that its case also
+    has at the same page of another volume is left out: one of the two is wrong (Commonwealth v. Lopez at both 160 and
+    161 A.3d 171), and it is no evidence that a case ends there."""
     k = (vol, rep)
     if k not in _STARTS:
-        _STARTS[k] = sorted({int(p) for (p,) in con.execute("SELECT page FROM cites WHERE volume=? AND reporter=?", k)
-                             if (p or "").isdigit()})
+        _STARTS[k] = sorted({(int(p), name or "") for p, name in con.execute(
+            "SELECT t.page, c.case_name FROM cites t JOIN clusters c ON c.id = t.cluster_id WHERE t.volume=? AND t.reporter=? "
+            "AND NOT EXISTS (SELECT 1 FROM cites u WHERE u.cluster_id = t.cluster_id AND u.reporter = t.reporter "
+            "AND u.page = t.page AND u.volume != t.volume)", k) if (p or "").isdigit()})
     return _STARTS[k]
 
 
@@ -1309,11 +1351,17 @@ def pin_outside(con, cid, vol, rep, pin, start=None):
         if not rows:
             return ""
         start = max([p for p in rows if p <= pin] or rows)
+    elif not con.execute("SELECT 1 FROM cites WHERE cluster_id=? AND volume=? AND reporter=? AND page=?",
+                         (cid, vol, rep, str(start))).fetchone():
+        return ""                                # found by a parallel series' page (parallel_page): no pages to check here
     start = int(start)
     if pin < start:
         return "likely miscite: page %d is before the case, which starts at %s %s %d" % (pin, vol, rep, start)
-    later = [p for p in _starts(con, vol, rep) if p > start]
-    if later and pin >= later[0]:
+    # the next case: not a second copy of this one (The Slavers (Sarah) at 69 U.S. 366 and 369); a pin on the page
+    # where it starts is still this case's (cases share a page)
+    own = (con.execute("SELECT case_name FROM clusters WHERE id=?", (cid,)).fetchone() or ("",))[0] or ""
+    later = [p for p, name in _starts(con, vol, rep) if p > start and name != own]
+    if later and pin > later[0]:
         return "likely miscite: page %d is past the case (%s %s %d; the next case starts at %d)" % (pin, vol, rep, start, later[0])
     return ""
 

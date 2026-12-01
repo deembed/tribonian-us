@@ -831,8 +831,10 @@ def resolve_case_cite(con, c, before, after, doc):
         rep = next((r for r in c.reps if scotus.resolve_pin(con, c.vol, r, c.page, before)), c.rep)
         cid = scotus.resolve_pin(con, c.vol, rep, c.page, before) or scotus.found_again(c.vol, c.rep, c.page, pin=True)
         start = None
-        if not cid and doc.in_volume(c.vol, c.rep):     # "Smith, 494 U.S. at 850": the case cited in full here
-            cid, start = doc.in_volume(c.vol, c.rep)
+        here = doc.in_volume(c.vol, c.rep)
+        if not cid and here and not (str(c.page).isdigit() and str(here[1]).isdigit() and int(c.page) < int(here[1])):
+            cid, start = here                    # "Smith, 494 U.S. at 850": the case cited in full here, when the page
+                                                 # is not before it (Ewing, 538 U.S. at 18 is not Lockyer, 538 U.S. 63)
         doc.last = (cid, "")
         if not cid:
             return None
