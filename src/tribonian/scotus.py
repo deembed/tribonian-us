@@ -1282,8 +1282,7 @@ def _evidence(con, c, vol, rep, page, written):
     if pin and own and not c.has("parallel"):        # a parallel series' pages are not this reporter's
         at = [p for v, p in own if v == vol and p.isdigit()]
         if at:
-            why = pin_outside(con, c.target, vol, rep, pin, start=page if (vol, page) in own else None)
-            c.add("pin_out", why[len("likely miscite: "):] if why.startswith("likely miscite: ") else why) if why else c.add("pin_in", pin)
+            _pin_line(con, c, vol, rep, pin, page if (vol, page) in own else None)
 
 
 def _by_name(con, cands, rep, written):
@@ -1486,8 +1485,7 @@ def score_pin(con, vol, rep, page, before, found=None, in_doc=None):
     if not cands:
         return None
     for c in cands.values():
-        why = pin_outside(con, c.target, vol, rep, page, start=start if c.has("in_doc") else starts.get(c.target))
-        c.add("pin_out", why[len("likely miscite: "):] if why.startswith("likely miscite: ") else why) if why else c.add("pin_in", page)
+        _pin_line(con, c, vol, rep, page, start if c.has("in_doc") else starts.get(c.target))
     return citescore.decide(citescore.merge(list(cands.values()), _same_case(con)))
 
 
@@ -1502,6 +1500,28 @@ def _starts(con, vol, rep):
             "AND NOT EXISTS (SELECT 1 FROM cites u WHERE u.cluster_id = t.cluster_id AND u.reporter = t.reporter "
             "AND u.page = t.page AND u.volume != t.volume)", k) if (p or "").isdigit()})
     return _STARTS[k]
+
+
+def other_copy(con, cid, vol, rep, start):
+    """Another copy of the case, by its name, at another first page of the same volume -> that page, else None.
+    CourtListener has some volumes in two page numberings (20 N.C.: State v. Manuel at 144, and again at 20 among
+    cases at 144, 146, 150 ...), and some cases twice (The Slavers (Sarah) at 69 U.S. 366 and 369): either way the
+    other cases' first pages do not say where this one ends."""
+    name = _info(con, cid)[0]
+    key = lambda n: re.sub(r"[^a-z]", "", _ascii(n).lower())
+    return next((p for p, n in _starts(con, vol, rep) if p != int(start) and n and key(n) == key(name)), None) if name else None
+
+
+def _pin_line(con, c, vol, rep, pin, start):
+    """A candidate's pin page line: inside it (+), outside it (-), or not checkable past its first page (a volume
+    numbered two ways)."""
+    why = pin_outside(con, c.target, vol, rep, pin, start=start)
+    if why:
+        c.add("pin_out", why[len("likely miscite: "):] if why.startswith("likely miscite: ") else why)
+        return
+    first = start or next((p for v, p in _own(con, c.target, rep) if v == vol), None)
+    other = other_copy(con, c.target, vol, rep, first) if first and str(first).isdigit() else None
+    c.add("pin_unchecked", vol, rep, other, pin) if other else c.add("pin_in", pin)
 
 
 def pin_outside(con, cid, vol, rep, pin, start=None):
@@ -1522,11 +1542,10 @@ def pin_outside(con, cid, vol, rep, pin, start=None):
     start = int(start)
     if pin < start:
         return "likely miscite: page %d is before the case, which starts at %s %s %d" % (pin, vol, rep, start)
-    # the next case: not a second copy of this one (The Slavers (Sarah) at 69 U.S. 366 and 369); a pin on the page
-    # where it starts is still this case's (cases share a page)
-    own = (con.execute("SELECT case_name FROM clusters WHERE id=?", (cid,)).fetchone() or ("",))[0] or ""
-    later = [p for p, name in _starts(con, vol, rep) if p > start and name != own]
-    if later and pin > later[0]:
+    if other_copy(con, cid, vol, rep, start):    # numbered two ways: the next case's first page is no end for this one
+        return ""
+    later = [p for p, name in _starts(con, vol, rep) if p > start]   # a pin on the page where the next case starts is
+    if later and pin > later[0]:                                     # still this case's (cases share a page)
         return "likely miscite: page %d is past the case (%s %s %d; the next case starts at %d)" % (pin, vol, rep, start, later[0])
     return ""
 

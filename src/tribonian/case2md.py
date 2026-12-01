@@ -625,7 +625,8 @@ def inline(node, mode, ctx, marks):
             out.append(wrap(inline(k, mode, ctx, marks), *(("**", "**") if mode == "md" else ("\\textbf{", "}"))))
         elif k.tag == "a" and mode != "md" and re.match(r"/opinion/\d+/", k.attrs.get("href", "")):
             inner = inline(k, mode, ctx, marks)          # CourtListener linked it: the case is there, unless the name
-            out.append(citemarks.mark(k.attrs["cm_tint"], inner, k.text(), k.attrs.get("cm_why", ""), k.attrs.get("cm_audit"))
+            out.append(citemarks.mark(k.attrs["cm_tint"], inner, k.text(), k.attrs.get("cm_why", ""), k.attrs.get("cm_audit"),
+                                      k.attrs.get("cm_issue"))
                        if k.attrs.get("cm_tint") else citemarks.mark("ok", inner, audit=k.attrs.get("cm_audit")))   # says otherwise
         elif k.tag == "quoted":                              # wording later opinions reuse (mark_quotes)
             out.append(quote_tex(inline(k, mode, ctx, marks), k.attrs, ctx))
@@ -634,7 +635,7 @@ def inline(node, mode, ctx, marks):
             out.append(citemarks.mark("ok", inner, audit=k.attrs.get("audit")) if k.attrs.get("ok") else
                        citemarks.mark(k.attrs.get("tint") or "red", inner, k.text(),
                                       k.attrs.get("why") or "no case found for this citation in the local database",
-                                      k.attrs.get("audit")))
+                                      k.attrs.get("audit"), k.attrs.get("issue")))
         elif (k.tag == "span" and mode != "md" and "no-link" in cls and "citation" in cls
               and not any(k.find(t) is not None for t in ("law", "usc", "a"))):
             inner = inline(k, mode, ctx, marks)          # CourtListener could not link it: mark_cases looked again
@@ -643,7 +644,7 @@ def inline(node, mode, ctx, marks):
             elif k.attrs.get("cm_done"):
                 out.append(citemarks.mark(k.attrs.get("cm_tint") or "red", inner, k.text(),
                                           k.attrs.get("cm_why") or "no case found for this citation in the local database",
-                                          k.attrs.get("cm_audit")))
+                                          k.attrs.get("cm_audit"), k.attrs.get("cm_issue")))
             elif k.attrs.get("cm_plain") or not unlinked_is_case(k.text()):
                 out.append(inner)                        # a statute, the Federal Register, a law review: not a case
             else:
@@ -866,6 +867,8 @@ def _verdict_attrs(v, c):
                                                                if not v.cands else "")}
     if v.status == "pink":
         a["tint"] = "pink"
+    if v.status != "ok" and v.target:            # the case is known; the cite does not fit it
+        a["issue"] = "1"
     idx = citescore.record(c.text if hasattr(c, "text") else "", v)
     if idx:
         a["audit"] = idx
@@ -909,6 +912,8 @@ def check_link(con, a, cid, text, prev, nxt):
         idx = citescore.record(text, v)
         if idx:
             a.attrs["cm_audit"] = idx
+        if tint and v.target:
+            a.attrs["cm_issue"] = "1"
         if tint:
             citemarks.BAD_LINKS[cid] = (tint, why, " ".join(text.split()))
     elif cid in citemarks.BAD_LINKS and not citefind.find(text):
@@ -2412,10 +2417,10 @@ LEGEND_SPOT = "%%MARK-LEGEND%%\n"
 LEGEND_ROWS = [   # (macro that shows it is used, sample, explanation)
     ("\\citeok{", "\\citeok{463 U.S. 29}", "cite checked: the case is in CourtListener (found by citation, case name or "
      "docket number), or the law's text is stored here"),
-    ("\\citebad{", "\\citebad{761 F. App'x 732}", "not found, or not fetched yet: a likely miscite, or law whose text "
-     "is not here; listed with the reason in Cites not resolved"),
+    ("\\citebad{", "\\citebad{761 F. App'x 732}", "a cite that does not fit its case (a pin page outside it; listed "
+     "in Citing issues), or not found or not fetched yet (listed in Cites not resolved), with the reason"),
     ("\\citemis{", "\\citemis{288 F. Supp. 2d 99}", "likely typo: the case named is at a cite one keystroke "
-     "away (238 F. Supp. 2d 99); listed with the right cite in Cites not resolved"),
+     "away (238 F. Supp. 2d 99); listed with the right cite in Citing issues"),
     ("\\citensrc{", "\\citensrc{2009 WL 773499}", "no source: it exists, but nothing here can read it (a "
      "LexisNexis-only code, a Westlaw-only decision); listed in Cites not resolved"),
     ("\\uscmark{", "\\uscmark{42 U.S.C. \\S\\ 1983}", "a US Code section changed since the decision, with a tag: "

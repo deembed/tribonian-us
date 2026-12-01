@@ -42,6 +42,8 @@ POINTS = {
     "volume_off":  (-3, "filed %s: outside the dates of %s %s's cases (%s to %s)"),
     "pin_in":      (1, "the pin page %s is inside it"),
     "pin_out":     (-3, "%s"),
+    "pin_unchecked": (0, "another copy of it in %s %s starts at page %s (a second page numbering, or a duplicate): the pin "
+                         "page %s is not checked past its first page"),
     "elsewhere":   (-3, "its own cite in this reporter is %s"),
     "no_cite":     (-4, "the citation is another case's, and it has no %s cite in CourtListener"),
     "named_elsewhere": (-5, "the name written is another case's: %s is at %s"),

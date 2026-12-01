@@ -28,12 +28,16 @@ CLUSTERS = [  # id, name, short, full, citations, docket, filed, court
     (14, "Russo v. June Med. Servs. L.L.C.", "", "", 0, 14, "2020-02-24", "scotus"),
     (15, "Gerardo Serrano v. U.S. Customs and Border", "", "", 3, 15, "2020-09-23", "ca5"),
     (16, "Smith v. Jones", "", "", 10, 16, "2010-06-01", "scotus"),
+    (17, "State v. . Manuel", "", "", 0, 17, "1838-12-05", "nc"),       # 20 N.C. in two page numberings
+    (18, "State v. Manuel", "", "", 0, 18, "1838-12-15", "nc"),
+    (19, "Dodson v. Mock", "", "", 0, 19, "1838-12-15", "nc"),
 ]
 CITES = [(1, "562", "U.S.", "1060"), (2, "562", "U.S.", "1060"), (3, "369", "F. Supp. 2d", "54"),
          (4, "354", "F.3d", "1110"), (5, "354", "F.3d", "1110"), (6, "5", "Va.", "482"), (6, "1", "Call", "555"),
          (7, "3", "Va.", "44"), (8, "3", "Va.", "39"), (9, "69", "U.S.", "366"), (10, "69", "U.S.", "369"),
          (11, "538", "U.S.", "11"), (12, "538", "U.S.", "63"), (13, "140", "S. Ct.", "2103"), (14, "140", "S. Ct.", "1101"),
-         (15, "975", "F.3d", "488"), (16, "562", "U.S.", "1095")]
+         (15, "975", "F.3d", "488"), (16, "562", "U.S.", "1095"), (17, "20", "N.C.", "144"), (18, "20", "N.C.", "20"),
+         (19, "20", "N.C.", "146")]
 
 
 def db():
@@ -46,7 +50,7 @@ def db():
     con.executemany("INSERT INTO dockets VALUES(?,?,?,?,?)", [(r[5], r[7], "", r[1], r[6]) for r in CLUSTERS])
     con.executemany("INSERT INTO cites VALUES(?,?,?,?)", CITES)
     con.executemany("INSERT INTO courts VALUES(?,?)", [("med", "D. Me."), ("ca9", "9th Cir."), ("ca5", "5th Cir."),
-                                                       ("va", "Va."), ("scotus", "SCOTUS")])
+                                                       ("va", "Va."), ("nc", "N.C."), ("scotus", "SCOTUS")])
     return con
 
 
@@ -117,6 +121,25 @@ class Jouppi(unittest.TestCase):
     def test_pins(self):
         self.assertEqual(S.pin_outside(self.con, 9, "69", "U.S.", "371", start="366"), "")   # a second copy, not the next case
         self.assertIsNone(S.score_pin(self.con, "538", "U.S.", "18", "golf clubs. ", in_doc=(12, "63")))  # not Lockyer
+
+    def test_two_numberings(self):              # 20 N.C.: Dodson v. Mock at 146 is in the other numbering
+        v = self.full("20", "N.C.", "144", "But cf. State v. Manuel, ", ", 161-63 (1838)")
+        self.assertEqual((v.status, v.target), ("ok", 17))
+        self.assertTrue(v.winner.has("pin_unchecked"))
+        self.assertEqual(S.other_copy(self.con, 17, "20", "N.C.", 144), 20)
+        self.assertIsNone(S.other_copy(self.con, 19, "20", "N.C.", 146))            # one copy: its end is checked
+
+    def test_citing_issue(self):                 # red with a known case: listed under Citing issues
+        from tribonian import case2md, citefind, citemarks
+        v = self.full("538", "U.S.", "11", "Ewing v. California, ", ", 90 (2003)")
+        self.assertEqual((v.status, v.target), ("red", 11))
+        self.assertEqual(case2md._verdict_attrs(v, citefind.Cite(0, 0, "full", "538", ("U.S.",), "11")).get("issue"), "1")
+        citemarks.reset()
+        citemarks.mark("red", "538 U.S. 11", "538 U.S. 11", v.why, issue=True)
+        citemarks.mark("red", "169 N.E.3d 361", "169 N.E.3d 361", "no case found")
+        md = citemarks.section_md(lambda t: t)
+        self.assertLess(md.index("## Citing issues"), md.index("- 538 U.S. 11 — *%s*" % v.why))
+        self.assertLess(md.index("## Cites not resolved"), md.index("- 169 N.E.3d 361 — *no case found*"))
 
     def test_abbreviated_name(self):             # "Servs." finds no "Services"; June Medical's own orders do not compete
         v = self.full("591", "U.S.", "299", "weighed.’” June Med. Servs. v. Russo, ", ", 348 (2020) (Roberts, C.J.)")
