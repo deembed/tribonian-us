@@ -865,37 +865,6 @@ def find_cites(text):
 LAW_BETWEEN_RE = re.compile(r"U\.\s?S\.\s?C|§|C\.\s?F\.\s?R|\bStat\.|Fed\.\s?Reg|Const\.")
 
 
-_RESOLVED = {}
-
-
-def resolve(con, vol, rep, page, before=""):
-    """One cluster for a citation. Several (CourtListener keeps two digitizations of many cases;
-    a memorandum page holds many orders): the one whose name shares most words with the text
-    just before the citation, then the most cited."""
-    key = (vol, rep, page)
-    if key not in _RESOLVED:
-        rows = con.execute("SELECT DISTINCT c.id, c.case_name, c.citation_count FROM cites t JOIN clusters c ON c.id = t.cluster_id "
-                           "WHERE t.volume=? AND t.reporter=? AND t.page=?", key).fetchall()
-        _RESOLVED[key] = rows or parallel_page(con, vol, rep, page)
-    rows = _RESOLVED[key]
-    if len(rows) <= 1:
-        return rows[0][0] if rows else None
-    near = set(re.findall(r"[a-z]{4,}", before.lower()))
-    written = written_name(before)              # the name right before the cite outranks stray words further back
-    def score(r):                               # ("proportionality-free" is not Arizona Free Enterprise Club)
-        words = set(re.findall(r"[a-z]{4,}", (r[1] or "").lower())) - {"united", "states", "america", "company", "corporation"}
-        names = _ascii(r[1] or "").lower()
-        fits = bool(written) and all(any(party_has(w, names) for w in side) for side in written)
-        return (fits, len(words & near), r[2] or 0)
-    best = max(rows, key=score)
-    if not any(score(best)[:2]):                 # two digitizations, one named by its docket number or not at all
-        real = [r for r in rows if (r[1] or "").strip() and not re.match(r"Nos?\.\s", r[1])]
-        if real and len({r[1] for r in real}) == 1:
-            return max(real, key=lambda r: r[2] or 0)[0]
-    return best[0] if score(best)[0] or score(best)[1] or len({r[1] for r in rows}) == 1 else (
-        best[0] if len(rows) == 2 and SequenceMatcher(None, rows[0][1] or "", rows[1][1] or "").ratio() > 0.6 else None)
-
-
 def parallel_page(con, vol, rep, page):
     """An early case cited by its volume in one series and its page in the other ("Jones v. Commonwealth, 5 Va. 555":
     5 Va. is 1 Call, and 555 is 1 Call's page; CourtListener has it as 5 Va. 482 and 1 Call 555): the case with a cite
@@ -912,7 +881,7 @@ def parallel_page(con, vol, rep, page):
 # from the Caselaw Access Project scans, which stop there), so "761 F. App'x 732" finds nothing although Schwarz v.
 # Meinberg is in the database. The fallback: the case name just before the cite, the court and date in the
 # parenthetical after it ("(9th Cir. 2019)", "(E.D. Cal. May 28, 2010)"), looked up by date (casedb DATE_INDEX).
-# A case found this way that has a citation in the same reporter at another page is a miscite, not a match.
+# Each case found this way is a candidate, scored like the others (score_full).
 
 NAME_STOP = {"see", "also", "accord", "compare", "with", "but", "the", "and", "inc", "corp", "company", "united", "states",
              "america", "state", "people", "county", "city", "dept", "department", "unknown", "llc", "ltd", "rel"}
@@ -920,7 +889,7 @@ SCOTUS_REPS = {"U.S.", "S. Ct.", "L. Ed.", "L. Ed. 2d"}
 MONTHS = {m: i for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)}
 PAREN_RE = re.compile(r"^[^()]{0,40}?\(([^()]*?)\s*(?:((?:Jan|Feb|Mar|Apr|May|June?|July?|Aug|Sept?|Oct|Nov|Dec)\.?)\s+"
                       r"(\d{1,2}),\s+)?((?:1[789]|20)\d\d)\)")
-_COURTS, _NAMED = {}, {}
+_COURTS = {}
 
 
 def _ascii(s):
@@ -931,6 +900,14 @@ def _ascii(s):
 # Cites found by name or docket number this run: (volume, reporter, page) -> cluster id, or ("docket", id). A later
 # short form of the same cite ("Martinez, 2019 WL 5432052, at *9"; "Schwarz, 761 F. App'x at 735") reuses it.
 FOUND = {}
+
+
+def found_near(vol, rep, page):
+    """A pin page's case found earlier this run: (cluster id, its first page as cited) for the nearest cite in the same
+    volume starting at most 300 pages before, or None."""
+    near = [(int(p), v) for (vv, r, p), v in FOUND.items() if vv == vol and r == rep and p.isdigit() and page.isdigit()
+            and 0 <= int(page) - int(p) < 300]
+    return (max(near)[1], str(max(near)[0])) if near else None
 
 
 def found_again(vol, rep, page, pin=False):
@@ -948,8 +925,10 @@ def unpage(text):
     return " ".join(re.sub(r"\[\*\d+a?\]", " ", text).split())
 
 
-# A first party's words after its first word: a number ("Robson 200"), and a corporate suffix after a comma (", LLC").
-PARTY_MORE = r"(?:\s+(?:of|the|and|for|&|de|la|ex|rel\.|[A-Z0-9$][\w.'’&$-]*)|,\s+(?:LLC|L\.L\.C\.|Inc\.|Ltd\.|L\.P\.|P\.A\.|Co\.|Corp\.|N\.A\.))"
+# A first party's words after its first word: a number ("Robson 200"), and a corporate suffix after a comma (", LLC");
+# a second party may end in one too ("Erica P. John Fund, Inc.").
+CORP = r"(?:LLC|L\.L\.C\.|Inc\.|Ltd\.|L\.P\.|P\.A\.|Co\.|Corp\.|N\.A\.)"      # a corporate suffix after a comma
+PARTY_MORE = r"(?:\s+(?:of|the|and|for|&|de|la|ex|rel\.|[A-Z0-9$][\w.'’&$-]*)|,\s+" + CORP + ")"
 LEAD_RE = re.compile(r"\b(?:[A-Za-z]{4,}|[A-Z]{2,})\.\s+|\b(?:See|Cf\.|Compare|Accord|But|E\.g\.,|Applying|Following|Citing|Under)\s+")
 
 
@@ -1099,70 +1078,12 @@ def court_ids(con, label):
     return _COURTS.get(k) or _COURTS.get(re.sub(r"^(2|3)d(?=cir)", lambda m: m.group(1) + ("nd" if m.group(1) == "2" else "rd"), k), set())
 
 
-def resolve_name(con, vol, rep, page, before, after):
-    """-> (cluster id or None, why). why names the right page when the case is found at another page of the reporter."""
-    words = name_words(before)
-    m = PAREN_RE.match(unpage(after))
-    key = (vol, rep, page, tuple(words or ()), m.group(0) if m else "")
-    if key in _NAMED:
-        return _NAMED[key]
-    _NAMED[key] = (None, "")
-    if not words or not has_date_index(con):
-        return _NAMED[key]
-    if m:
-        year = m.group(4)
-        courts = court_ids(con, m.group(1)) if m.group(1).strip() else ({"scotus"} if rep in SCOTUS_REPS else set())
-        if m.group(1).strip() and not courts:
-            courts = None                              # a court we cannot name: no case is accepted
-        if m.group(2):
-            d = date(int(year), MONTHS[m.group(2).lower()[:3]], int(m.group(3)))
-            lo, hi = date.fromordinal(d.toordinal() - 3).isoformat(), date.fromordinal(d.toordinal() + 3).isoformat()
-        else:
-            lo, hi = year + "-01-01", year + "-12-31"
-    elif rep in SCOTUS_REPS:
-        return _NAMED[key]                             # no year: too wide
-    else:
-        return _NAMED[key]
-    if courts is None:
-        return _NAMED[key]
-    for w in sorted(set(words), key=len, reverse=True):   # longest first: "Servs." finds no "Services"; "Russo" does
-        rows = con.execute("SELECT c.id, c.case_name, c.citation_count, d.court_id FROM clusters c LEFT JOIN dockets d ON d.id = c.docket_id "
-                           "WHERE c.date_filed BETWEEN ? AND ? AND c.case_name LIKE ?", (lo, hi, "%" + w + "%")).fetchall()
-        rows = [r for r in rows if (not courts or r[3] in courts) and all(party_has(w, _ascii(r[1]).lower()) for w in words)]
-        if rows:
-            break
-    good, wrong = [], []
-    for r in rows:
-        there = con.execute("SELECT volume, page FROM cites WHERE cluster_id=? AND reporter=?", (r[0], rep)).fetchall()
-        (wrong if there else good).append((r, there))
-    for r, there in wrong:                         # the written page in a parallel series: "Bullock v. Goodall, 7 Va.
-        if any(p == page for _, p in there) or con.execute(   # 44" is CourtListener's "3 Va. 44" (3 Call)
-                "SELECT 1 FROM cites WHERE cluster_id=? AND page=? AND reporter NOT LIKE '%WL%' AND reporter NOT LIKE '%LEXIS%'",
-                (r[0], page)).fetchone():
-            _NAMED[key] = (r[0], "")
-            return _NAMED[key]
-    if not good and wrong:
-        r, there = wrong[0]
-        _NAMED[key] = (None, "%s is at %s" % (r[1], "; ".join("%s %s %s" % (v, rep, p) for v, p in there)))
-        return _NAMED[key]
-    names = {re.sub(r"[^a-z]", "", _ascii(r[1]).lower().replace("&", "and")) for r, _ in good}
-    ranked = sorted(good, key=lambda g: -(g[0][2] or 0))
-    if good and (len(good) == 1 or len(names) == 1):
-        _NAMED[key] = (ranked[0][0][0], "")
-    elif len(ranked) > 1 and (ranked[0][0][2] or 0) >= 20 and (ranked[0][0][2] or 0) >= 10 * max(ranked[1][0][2] or 0, 1):
-        # one case's merits decision among its own orders of the same year (Little Sisters, 2020: the opinion and four
-        # orders on the docket, none with a U.S. cite yet): the most cited, when it dwarfs the rest
-        _NAMED[key] = (ranked[0][0][0], "")
-    return _NAMED[key]
-
-
-# ---------------------------------------------------------------- checks on a cite found by its citation
-# The citation table says which case a cite is; these say whether the text agrees: the name written before it, and a
-# pin page inside the case. A cite that fails one is a likely miscite (red, with the reason), not a match.
-NAMED_CITE_RE = re.compile(r"(?:([A-Z][\w.'’&-]*" + PARTY_MORE + r"{0,7})\s+v\.\s+((?:(?!\sv\.\s)[^,;()]){1,80})"
+# ---------------------------------------------------------------- what the text says about a cite
+# The name written before it (each party's words, matched loosely: initialisms, abbreviations, scanning errors).
+NAMED_CITE_RE = re.compile(r"(?:([A-Z][\w.'’&-]*" + PARTY_MORE + r"{0,7})\s+v\.\s+((?:(?!\sv\.\s)[^,;()]){1,80}(?:,\s+" + CORP + r")?)"
                            r"|\b(?:In re|Ex parte|In the Matter of|Matter of)\s+([^,;()]{1,80})),\s*"
                            r"(?:\d{1,4}\s+[^,;()]{1,25}?\s+\d{1,7}(?:,\s*\d{1,6}(?:[-–]\d+)?)?,\s*)?$")
-_NAMES, _STARTS = {}, {}
+_STARTS = {}
 
 
 def written_name(before):
@@ -1178,24 +1099,6 @@ def written_name(before):
     return words or None
 
 
-def name_mismatch(con, cid, vol, rep, page, before):
-    """'' when the written name fits the case the citation table gives (each party: one of its words in the case's names),
-    else the reason: '494 U.S. 872 is Employment Div. v. Smith'."""
-    words = written_name(before)
-    if not words or not isinstance(cid, int):
-        return ""
-    if cid not in _NAMES:
-        try:
-            r = con.execute("SELECT case_name, case_name_short, case_name_full FROM clusters WHERE id=?", (cid,)).fetchone()
-        except sqlite3.Error:                        # an older database: the case name alone
-            r = con.execute("SELECT case_name FROM clusters WHERE id=?", (cid,)).fetchone()
-        _NAMES[cid] = (r[0] or "", _ascii(" ".join(x or "" for x in r)).lower()) if r else ("", "")
-    name, names = _NAMES[cid]
-    if not names or all(any(party_has(w, names) for w in side) for side in words):   # each party: one of its words
-        return ""
-    return "likely miscite: %s %s %s is %s" % (vol, rep, page, name)
-
-
 ACRO_SKIP = {"of", "the", "and", "for", "on", "in", "to"}
 _ACROS = {}
 
@@ -1206,12 +1109,13 @@ def _acronyms(names):
     if names not in _ACROS:
         toks, out = re.findall(r"[a-z]+", names), set()
         for i in range(len(toks)):
-            full = skip = ""
+            full = skip = whole = ""
             for t in toks[i:i + 8]:
                 full += t[0]
                 if t not in ACRO_SKIP:
                     skip += t[0]
-                for a in (full, skip):
+                    whole += t if len(t) <= 3 else t[0]     # a short word kept whole: "national tps alliance" -> "ntpsa"
+                for a in (full, skip, whole):
                     if 2 <= len(a) <= 6:
                         out.add(a)
         _ACROS[names] = out
@@ -1242,30 +1146,6 @@ def _abbrev(w, t):
     return all(c in it for c in w)
 
 
-def near_named(con, vol, rep, page, before, wrong):
-    """After a name mismatch: a case at a cite one keystroke away in the same reporter (one digit of the volume or of
-    the page changed, dropped or added) whose names fit the name written -> '; Wooley v. Maynard is at 430 U.S. 705',
-    else ''. Catches what resolve_name cannot: no year in the parenthetical, or a parallel cite in between."""
-    words = written_name(before)
-    if not words:
-        return ""
-    def variants(x):
-        out = {x[:i] + d + x[i + 1:] for i in range(len(x)) for d in "0123456789"}       # one digit changed
-        out |= {x[:i] + x[i + 1:] for i in range(len(x))}                               # one dropped
-        out |= {x[:i] + d + x[i:] for i in range(len(x) + 1) for d in "0123456789"}     # one added
-        return {v for v in out if v and v[0] != "0" and v != x}
-    tries = [(v, page) for v in variants(vol)] + [(vol, p) for p in variants(page)] if vol.isdigit() and page.isdigit() else []
-    for v, p in tries:
-        for cid, name in con.execute("SELECT c.id, c.case_name FROM cites t JOIN clusters c ON c.id = t.cluster_id "
-                                     "WHERE t.volume=? AND t.reporter=? AND t.page=?", (v, rep, p)):
-            if cid == wrong:
-                continue
-            names = _ascii(name or "").lower()
-            if all(party_has(max(side, key=len), names) for side in words):    # each party's longest word
-                return "; %s is at %s %s %s" % (name, v, rep, p)
-    return ""
-
-
 def _edits(a, b):
     """Levenshtein distance."""
     row = list(range(len(b) + 1))
@@ -1276,54 +1156,339 @@ def _edits(a, b):
     return row[-1]
 
 
-AT_RE = r"\bis at ((\d{1,4}) %s (\d{1,6}))"
+# ---------------------------------------------------------------- by points (citescore): every candidate, its evidence
+# A cite's candidates come in two stages. First the cheap ones: the cases at the citation itself (or at the same page in
+# a parallel series, or found for the same cite earlier in this build). When none of those settles it, the costly ones
+# too: by name, court and year; at a citation one keystroke away; by docket number; the decision below. Then every
+# candidate gets the lines that apply to it (name, year, court, pin page, a placeholder name, its cite elsewhere), and
+# citescore.decide picks.
+_CINFO = {}
 
 
-def typo_of(vol, rep, page, why):
-    """A miscite whose reason names where the written case really is, in the same reporter, one keystroke away
-    ('288 F. Supp. 2d 99' for '238 F. Supp. 2d 99': one keystroke) -> that cite; else ''. Two keystrokes is too far:
-    old Virginia volumes alone are numbered two ways ('26 Va. 701' is CourtListener's '5 Va. 701'). A typo, not a wrong case: tinted pink."""
-    for m in re.finditer(AT_RE % re.escape(rep), why or ""):
-        if _edits("%s %s" % (vol, page), "%s %s" % (m.group(2), m.group(3))) <= 1:
-            return m.group(1)
-    return ""
+def _info(con, cid):
+    """cluster id -> (name, names (lowercase, every caption), citation count, year filed, court id)."""
+    if cid not in _CINFO:
+        try:
+            r = con.execute("SELECT c.case_name, c.case_name_short, c.case_name_full, c.citation_count, c.date_filed, d.court_id "
+                            "FROM clusters c LEFT JOIN dockets d ON d.id = c.docket_id WHERE c.id=?", (cid,)).fetchone()
+        except sqlite3.Error:
+            r = None
+        _CINFO[cid] = ((r[0] or r[2] or "", _ascii(" ".join(x or "" for x in r[:3])).lower(), r[3] or 0,
+                        (r[4] or "")[:4], r[5] or "") if r else ("", "", 0, "", ""))
+    return _CINFO[cid]
 
 
-def link_check(con, cid, vol, rep, page, before, after):
-    """A cite CourtListener linked to cluster cid: does the name written before it fit that case? -> ('', '') when it
-    does (or there is no name to check), else (tint, reason): 'pink' for a typo whose right cite is found, 'red'."""
-    why = name_mismatch(con, cid, vol, rep, page, before)
-    if not why:
-        return "", ""
-    # CourtListener's name is often not the one cited (consolidated cases, an older caption, a first plaintiff), and
-    # a scanned name loses words; a link is flagged only when neither party fits it, nor any other case on that page.
-    words, names = written_name(before), _NAMES[cid][1]
-    if any(any(party_has(w, names) for w in side) for side in words):
-        return "", ""
+def _oriented(con, cid, words):
+    """Do the two written parties fit the two sides of one of the case's captions, in either order?"""
+    r = con.execute("SELECT case_name, case_name_full FROM clusters WHERE id=?", (cid,)).fetchone() or ()
+    for cap in r:
+        parts = re.split(r"\s+v\.?\s+", _ascii(cap or "").lower(), maxsplit=1)
+        if len(parts) != 2:
+            continue
+        fits = lambda side, part: any(party_has(w, part) for w in side)
+        if (fits(words[0], parts[0]) and fits(words[1], parts[1])) or (fits(words[0], parts[1]) and fits(words[1], parts[0])):
+            return True
+    return not any(len(re.split(r"\s+v\.?\s+", _ascii(cap or ""), maxsplit=1)) == 2 for cap in r)   # no sides to check
+
+
+_VOLDATES = {}
+
+
+def _volume_dates(con, vol, rep):
+    """The dates a reporter volume's cases were filed, as (earliest, latest) of the middle 90%, widened by 60 days;
+    None for a volume with fewer than 10 cases, or a Westlaw or LEXIS "volume" (a year)."""
+    k = (vol, rep)
+    if k not in _VOLDATES:
+        _VOLDATES[k] = None
+        if "WL" not in rep and "LEXIS" not in rep:
+            days = sorted(d for (d,) in con.execute("SELECT c.date_filed FROM cites t JOIN clusters c ON c.id = t.cluster_id "
+                                                    "WHERE t.volume=? AND t.reporter=?", k) if d)
+            if len(days) >= 10:
+                lo, hi = days[len(days) // 20], days[-1 - len(days) // 20]
+                widen = lambda d, n: date.fromordinal(date.fromisoformat(d[:10]).toordinal() + n).isoformat()
+                _VOLDATES[k] = (widen(lo, -60), widen(hi, 60))
+    return _VOLDATES[k]
+
+
+def _cand(con, cands, cid):
+    from tribonian import citescore
+    if cid not in cands:
+        name, _, cites, _, _ = _info(con, cid)
+        cands[cid] = citescore.Cand(cid, name, cites)
+    return cands[cid]
+
+
+def _written(before, after, rep, con):
+    """What the text says about the cite: (name words by party, year, court ids or None, pin page)."""
+    m = PAREN_RE.match(unpage(after))
+    year = m.group(4) if m else ""
+    courts = None
+    if m and m.group(1).strip():
+        courts = court_ids(con, m.group(1)) or False     # False: a court written that we cannot name
+    elif rep in SCOTUS_REPS:
+        courts = {"scotus"}
+    pin = re.match(r",\s*(\d{1,5})(?:[-–]\d+)?(?!\d)(?!\s+[A-Z])", after)
+    words, every = written_name(before), False
+    tail = re.split(r"\sv\.\s", " ".join(before.split()))[-1]
+    if words is None and not re.search(r"(?:\b[a-z]{2,}|\))[.;]\s+[A-Z(]|;\s", tail):   # a name further back, with a docket number or blank
+        words, every = ([name_words(before)] if name_words(before) else None), True   # reporter cites between, in the
+                                                                                      # same sentence: every word must fit
+    return words, year, courts, pin.group(1) if pin else "", every
+
+
+def _evidence(con, c, vol, rep, page, written):
+    """The lines every candidate gets, from what the text says about the cite."""
+    words, year, courts, pin, every = written
+    if not isinstance(c.target, int):
+        return
+    name, names, _, filed, court = _info(con, c.target)
+    if words and names:
+        fit = [party_has(w, names) for w in words[0]] if every else [any(party_has(w, names) for w in side) for side in words]
+        if all(fit) and not every and len(words) == 2 and not _oriented(con, c.target, words):
+            c.add("name_one")                    # both found, but not one on each side ("Jackson v. Jackson")
+        elif all(fit):
+            c.add("name_both" if len(words) > 1 and not every else "name_all")
+        elif any(fit):
+            c.add("name_one")
+        else:
+            c.add("name_none", name)
+    if year and filed.isdigit():
+        d = abs(int(year) - int(filed))
+        if d == 0:
+            c.add("year", year)
+        else:
+            c.add("year_near" if d == 1 else "year_off", year, filed)
+    if courts and court:
+        c.add("court") if court in courts else c.add("court_off", court)
+    elif court and (court == "scotus") != (rep in SCOTUS_REPS) and "WL" not in rep and "LEXIS" not in rep:
+        c.add("reporter_off", rep)               # a Supreme Court case in N.E.3d, a court of appeals' in U.S.
+    if not name.strip() or re.match(r"Nos?\.\s", name):
+        c.add("placeholder")
+    if not (c.has("exact") or c.has("linked") or c.has("parallel")):
+        span = _volume_dates(con, vol, rep)
+        day = (con.execute("SELECT date_filed FROM clusters WHERE id=?", (c.target,)).fetchone() or ("",))[0] or ""
+        if span and day and not (span[0] <= day <= span[1]):
+            c.add("volume_off", day, vol, rep, span[0], span[1])
+    own = _own(con, c.target, rep)
+    if own and (vol, page) not in own and not c.has("exact"):
+        near = [(v, p) for v, p in own if _edits("%s %s" % (vol, page), "%s %s" % (v, p)) <= 1]
+        same = [(v, p) for v, p in own if p == page]
+        if same and filed.isdigit() and int(filed) < 1880:   # "7 Va. 44" is CourtListener's "3 Va. 44" (3 Call)
+            c.add("parallel", "%s %s %s" % (same[0][0], rep, page))
+        elif near:
+            c.add("keystroke", "%s %s %s" % (near[0][0], rep, near[0][1]))
+        elif not c.has("parallel"):
+            c.add("elsewhere", "; ".join("%s %s %s" % (v, rep, p) for v, p in own))
+    if pin and own and not c.has("parallel"):        # a parallel series' pages are not this reporter's
+        at = [p for v, p in own if v == vol and p.isdigit()]
+        if at:
+            why = pin_outside(con, c.target, vol, rep, pin, start=page if (vol, page) in own else None)
+            c.add("pin_out", why[len("likely miscite: "):] if why.startswith("likely miscite: ") else why) if why else c.add("pin_in", pin)
+
+
+def _by_name(con, cands, rep, written):
+    """Cases whose names fit every written word, filed in the year written, in the court written (a Supreme Court
+    reporter: the Supreme Court)."""
+    words, year, courts = written[:3]
+    flat = [w for side in (words or []) for w in side]
+    if not flat or not year or courts is False or not has_date_index(con):
+        return                                   # (a court we cannot name: no case found by name is accepted)
+    key = (tuple(flat), year, tuple(sorted(courts or ())))
+    if key not in _BYNAME:
+        rows = {}
+        for w in sorted(set(flat), key=lambda w: (-len(w), w))[:2]:   # the two longest words: one may be abbreviated
+            for r in con.execute("SELECT c.id, c.case_name, c.citation_count, d.court_id FROM clusters c LEFT JOIN dockets d "
+                                 "ON d.id = c.docket_id WHERE c.date_filed BETWEEN ? AND ? AND c.case_name LIKE ?",
+                                 (year + "-01-01", year + "-12-31", "%" + w + "%")):   # ("Servs." is in no "Services")
+                if (not courts or r[3] in courts) and all(party_has(x, _ascii(r[1]).lower()) for x in flat):
+                    rows[r[0]] = r
+        _BYNAME[key] = list(rows.values())
+    rows = _BYNAME[key]
+    for r in rows[:12]:
+        _cand(con, cands, r[0]).add("by_name")
+    # one case's decision among its own orders (Little Sisters, 2020; June Medical v. Russo and Russo v. June Medical):
+    # the most cited, when it dwarfs the rest
+    g = sorted(rows, key=lambda r: -(r[2] or 0))
+    if len(g) > 1 and g[0][0] in cands:
+        words = lambda r: [w for w in re.findall(r"[a-z]{3,}", _ascii(r[1]).lower()) if w not in NAME_STOP]
+        kin = [r for r in g[1:] if all(party_has(w, _ascii(g[0][1]).lower()) for w in words(r))]   # its own orders
+        if kin and (g[0][2] or 0) >= 20 and (g[0][2] or 0) >= 10 * max(kin[0][2] or 0, 1):
+            cands[g[0][0]].add("most_cited", g[0][2] or 0, kin[0][2] or 0)
+
+
+def _keystroke(con, cands, vol, rep, page, written):
+    """Cases at a citation one keystroke away whose names fit each party's longest written word."""
+    words = written[0]
+    if not words or not (vol.isdigit() and page.isdigit()):
+        return
+    def variants(x):
+        out = {x[:i] + d + x[i + 1:] for i in range(len(x)) for d in "0123456789"}
+        out |= {x[:i] + x[i + 1:] for i in range(len(x))}
+        out |= {x[:i] + d + x[i:] for i in range(len(x) + 1) for d in "0123456789"}
+        return {v for v in out if v and v[0] != "0" and v != x}
+    for v, p in [(v, page) for v in variants(vol)] + [(vol, p) for p in variants(page)]:
+        for (cid,) in con.execute("SELECT cluster_id FROM cites WHERE volume=? AND reporter=? AND page=?", (v, rep, p)):
+            if all(party_has(max(side, key=len), _info(con, cid)[1]) for side in words):
+                _cand(con, cands, cid).add("keystroke", "%s %s %s" % (v, rep, p))
+
+
+def _own(con, cid, rep=None):
+    """A cluster's cites, as (volume, reporter, page), every reporter or one (cached)."""
+    if cid not in _OWN:
+        _OWN[cid] = con.execute("SELECT volume, reporter, page FROM cites WHERE cluster_id=?", (cid,)).fetchall()
+    return [(v, p) for v, r, p in _OWN[cid] if r == rep] if rep else _OWN[cid]
+
+
+_OWN = {}
+_BYNAME = {}
+
+
+def _same_case(con):
+    """Two candidates that are one case (CourtListener keeps two digitizations of many, or an opinion and its revised
+    copy): not in different courts, and the same name; or one's name words all in the other's names, and the same
+    filing date or a reporter cite in common. A placeholder-named copy filed the same day is one too."""
+    def same(a, b):
+        if not (isinstance(a.target, int) and isinstance(b.target, int)):
+            return False
+        ia, ib = _info(con, a.target), _info(con, b.target)
+        if ia[4] and ib[4] and ia[4] != ib[4]:
+            return False
+        filed = lambda t: (con.execute("SELECT date_filed FROM clusters WHERE id=?", (t,)).fetchone() or ("",))[0]
+        day = filed(a.target) == filed(b.target)
+        if a.has("placeholder") or b.has("placeholder"):
+            return day
+        key = lambda n: re.sub(r"[^a-z]", "", _ascii(n).lower())
+        if key(ia[0]) == key(ib[0]):
+            return True                          # the same name in the same court: the opinion and a revised copy
+        wa, wb = ([w for w in re.findall(r"[a-z]{3,}", _ascii(i[0]).lower()) if w not in NAME_STOP] for i in (ia, ib))
+        short, other = (wa, ib[1]) if len(wa) <= len(wb) else (wb, ia[1])
+        if not (short and all(party_has(w, other) for w in short)):    # "Yskamp v. DEA", "Yskamp v. Drug Enf't Admin."
+            return False
+        common = {x for x in _own(con, a.target) if "WL" not in x[1] and "LEXIS" not in x[1]} & set(_own(con, b.target))
+        return day or bool(common)
+    return same
+
+
+def _typo(rep):
+    def fix(c):
+        if c.has("exact") or c.has("parallel") or c.has("earlier") or not c.has("keystroke"):
+            return ""
+        return c.line("keystroke").split(": ", 1)[-1]
+    return fix
+
+
+def score_full(con, vol, reps, page, before, after, found=None):
+    """A full case cite ("494 U.S. 872") -> citescore.Verdict. reps: the reporter as written and its spellings."""
+    from tribonian import citescore
+    rep = next((r for r in reps if con.execute("SELECT 1 FROM cites WHERE volume=? AND reporter=? AND page=?", (vol, r, page)).fetchone()), reps[0])
+    written = _written(before, after, rep, con)
+    cands = {}
+    for (cid,) in con.execute("SELECT DISTINCT cluster_id FROM cites WHERE volume=? AND reporter=? AND page=?", (vol, rep, page)):
+        _cand(con, cands, cid).add("exact", "%s %s %s" % (vol, rep, page))
+    if not cands:
+        for r in parallel_page(con, vol, rep, page):
+            other = con.execute("SELECT volume, reporter, page FROM cites WHERE cluster_id=? AND page=? AND reporter != ?",
+                                (r[0], page, rep)).fetchone()
+            _cand(con, cands, r[0]).add("parallel", " ".join(other) if other else page)
+    if isinstance(found, int):
+        _cand(con, cands, found).add("earlier")
+    elif found:                                  # a RECAP docket found for it earlier: ("docket", id)
+        from tribonian import citescore
+        cands[found] = citescore.Cand(found, "RECAP docket %s" % found[1]).add("earlier")
+    for c in list(cands.values()):
+        _evidence(con, c, vol, rep, page, written)
+    merged = citescore.merge(list(cands.values()), _same_case(con))
+    v = citescore.decide(merged, _typo(rep))
+    if (v.status == "ok" and not v.winner.has("name_one")) or (v.target and v.status == "red" and v.winner.has("exact")):
+        return v                                 # (one party fitting: is a case named by both elsewhere?)
+    seen = set(cands)
+    _by_name(con, cands, rep, written)
+    _keystroke(con, cands, vol, rep, page, written)
+    _docket(con, cands, before, after)
+    taken = [cands[k] for k in seen if isinstance(k, int) and cands[k].has("exact")]
+    for cid, c in cands.items():
+        if cid not in seen and isinstance(cid, int):
+            if taken and not _own(con, cid, rep):    # the citation is another case's, and this one has none here
+                c.add("no_cite", rep)
+            if not c.has("keystroke") and con.execute("SELECT 1 FROM cites WHERE cluster_id=? AND page=? AND reporter NOT LIKE '%WL%' "
+                                                     "AND reporter NOT LIKE '%LEXIS%' AND reporter != ?", (cid, page, rep)).fetchone():
+                c.add("parallel", "page %s" % page)
+            _evidence(con, c, vol, rep, page, written)
+    for t in taken:                              # a case named by both parties has its own cite in this reporter
+        other = [c for k, c in cands.items() if k not in seen and c.has("name_both") and c.has("elsewhere")]
+        if other and not t.has("name_both"):
+            t.add("named_elsewhere", other[0].name, other[0].line("elsewhere").rsplit(" is ", 1)[-1])
+    merged = citescore.merge(list(cands.values()), _same_case(con))
+    return citescore.decide(merged, _typo(rep))
+
+
+def _docket(con, cands, before, after):
+    """A docket number written with the cite (Westlaw cites of district court orders): the candidate on that docket gets
+    the line; when none is, the RECAP docket itself is a candidate. Else the decision below, when the text says so."""
+    d = resolve_docket(con, before, after)
+    if d:
+        dw = [w for w in re.findall(r"[a-z]{3,}", _ascii(d[1] or "").lower()) if w not in NAME_STOP]
+        on = [c for c in cands.values() if isinstance(c.target, int) and
+              ((con.execute("SELECT docket_id FROM clusters WHERE id=?", (c.target,)).fetchone() or (None,))[0] == d[0]
+               or (dw and all(party_has(w, _info(con, c.target)[1]) for w in dw)))]   # the docket's own decision
+        for c in on:
+            c.add("docket")
+        if not on:
+            from tribonian import citescore
+            cands[("docket", d[0])] = citescore.Cand(("docket", d[0]), d[1]).add("docket")
+        return
+    below = below_for(before) if not cands else None
+    if below:
+        from tribonian import citescore
+        cands[below] = citescore.Cand(below, "the decision below").add("below")
+
+
+def score_link(con, cid, vol, rep, page, before, after):
+    """A cite CourtListener linked to cluster cid -> citescore.Verdict. CourtListener links by the citation alone, so
+    the name written is checked; when it fits neither party, the other cases at that page and the case the name
+    finds compete with it."""
+    from tribonian import citescore
+    written = _written(before, after, rep, con)
+    cands = {}
+    c = _cand(con, cands, cid).add("linked")
+    _evidence(con, c, vol, rep, page, written)
+    if not c.has("name_none"):
+        return citescore.decide([c])
     for (other,) in con.execute("SELECT DISTINCT cluster_id FROM cites WHERE volume=? AND reporter=? AND page=?", (vol, rep, page)):
-        if other != cid and not name_mismatch(con, other, vol, rep, page, before):
-            return "", ""
-    why = "CourtListener links it by its citation, but " + why[len("likely miscite: "):] + \
-        named_instead(con, vol, rep, page, before, after, cid)
-    fix = typo_of(vol, rep, page, why)
-    if fix:
-        return "pink", "likely typo for %s: %s" % (fix, why)
-    return "red", "name differs from the case linked: a miscite, or CourtListener files it under another caption: " + why
+        if other != cid:
+            _evidence(con, _cand(con, cands, other).add("exact", "%s %s %s" % (vol, rep, page)), vol, rep, page, written)
+    seen = set(cands)
+    _by_name(con, cands, rep, written)
+    _keystroke(con, cands, vol, rep, page, written)
+    for k, x in cands.items():
+        if k not in seen:
+            _evidence(con, x, vol, rep, page, written)
+    return citescore.decide(citescore.merge(list(cands.values()), _same_case(con)), _typo(rep))
 
 
-def named_instead(con, vol, rep, page, before, after, wrong):
-    """After a name mismatch: where the case the text names is, by its name, court and date (resolve_name) ->
-    '; Smith v. Jones is at 494 U.S. 900' / '; Smith v. Jones has no U.S. cite in CourtListener' / ''."""
-    cid, why = resolve_name(con, vol, rep, page, before, after)
-    if why:
-        return "; " + why
-    near = near_named(con, vol, rep, page, before, wrong)
-    if near:
-        return near
-    if cid and cid != wrong:
-        r = con.execute("SELECT case_name FROM clusters WHERE id=?", (cid,)).fetchone()
-        return "; %s has no %s cite in CourtListener" % (r[0] if r else "the case named", rep)
-    return ""
+def score_pin(con, vol, rep, page, before, found=None, in_doc=None):
+    """A pin cite ("494 U.S. at 890") -> citescore.Verdict, or None when nothing names the case (left unmarked).
+    Candidates: the case of that name in this volume; the one found for it earlier; the one cited in full in this
+    document in this volume, when it starts at or before the pin."""
+    from tribonian import citescore
+    cands = {}
+    named = resolve_pin(con, vol, rep, page, before)
+    if named:
+        _cand(con, cands, named).add("named_vol")
+    starts = {}
+    if found and isinstance(found[0], int):
+        _cand(con, cands, found[0]).add("earlier")
+        starts[found[0]] = found[1]
+    start = None
+    if not cands and in_doc and str(in_doc[1]).isdigit() and page.isdigit() and int(page) >= int(in_doc[1]) and isinstance(in_doc[0], int):
+        _cand(con, cands, in_doc[0]).add("in_doc")
+        start = in_doc[1]
+    if not cands:
+        return None
+    for c in cands.values():
+        why = pin_outside(con, c.target, vol, rep, page, start=start if c.has("in_doc") else starts.get(c.target))
+        c.add("pin_out", why[len("likely miscite: "):] if why.startswith("likely miscite: ") else why) if why else c.add("pin_in", page)
+    return citescore.decide(citescore.merge(list(cands.values()), _same_case(con)))
 
 
 def _starts(con, vol, rep):
@@ -1406,11 +1571,11 @@ def authorities(con, text):
                 got[cid] += 1
             last = (cid, pos)
             continue
-        cid = next((x for r in c.reps for x in [resolve(con, vol, r, page, t[max(0, pos - 160):pos])] if x), None) \
-            if con is not None else None
-        if cid is None and con is not None:            # not in the citations table: the name, court and date
+        cid = None
+        if con is not None:                            # by points (score_full), as the PDF's tints are
             end = CITE_RE.match(t, pos)
-            cid = resolve_name(con, vol, rep, page, t[max(0, pos - 160):pos], t[end.end():end.end() + 160] if end else "")[0]
+            v = score_full(con, vol, list(c.reps), page, t[max(0, pos - 160):pos], t[end.end():end.end() + 160] if end else "")
+            cid = v.target if v.status in ("ok", "pink") and isinstance(v.target, int) else None
         if cid is None:
             miss["%s %s %s" % (vol, rep, page)] += 1
             last = (None, pos)

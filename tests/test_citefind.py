@@ -60,12 +60,12 @@ class Antecedents(unittest.TestCase):
 
 
 class Checks(unittest.TestCase):
-    """A cite found by its citation is checked against the name written before it and its pin page."""
+    """A pin page is inside the case: from its first page to the next case's. (Names: test_citescore.py.)"""
 
     def setUp(self):
         from tribonian import scotus
         self.S = scotus
-        scotus._NAMES.clear(), scotus._STARTS.clear()
+        scotus._STARTS.clear(), scotus._CINFO.clear(), scotus._OWN.clear()
         self.con = sqlite3.connect(":memory:")
         self.con.executescript("CREATE TABLE clusters(id, case_name, case_name_short, case_name_full);"
                                "CREATE TABLE cites(cluster_id, volume, reporter, page);")
@@ -76,16 +76,10 @@ class Checks(unittest.TestCase):
         self.con.executemany("INSERT INTO cites VALUES(?,?,?,?)",
                              [(1, "494", "U.S.", "872"), (3, "494", "U.S.", "891"), (2, "347", "U.S.", "483")])
 
-    def test_name(self):
-        nm = lambda cid, vol, page, before: self.S.name_mismatch(self.con, cid, vol, "U.S.", page, before)
-        self.assertEqual(nm(1, "494", "872", "Employment Div. v. Smith, "), "")
-        self.assertEqual(nm(2, "347", "483", "See Brown v. Bd. of Educ., "), "")           # abbreviations
-        self.assertIn("likely miscite", nm(1, "494", "872", "Smith v. Jones, "))           # one party right is not enough
-        self.assertEqual(nm(1, "494", "872", "(1990); see also "), "")                     # no name of its own: not checked
-
     def test_pin(self):
         po = lambda pin, start=None: self.S.pin_outside(self.con, 1, "494", "U.S.", pin, start=start)
         self.assertEqual(po("890"), "")
+        self.assertEqual(po("891"), "")                                                   # the page the next case starts on
         self.assertIn("past the case", po("893"))                                         # the next case starts at 891
         self.assertIn("before the case", po("850", start="872"))
 
@@ -112,7 +106,7 @@ class Marking(unittest.TestCase):
     def setUp(self):
         from tribonian import case2md, scotus
         self.C = case2md
-        for cache in (scotus._NAMES, scotus._STARTS, scotus._NAMED, scotus._RESOLVED, scotus.FOUND):
+        for cache in (scotus._STARTS, scotus._CINFO, scotus._OWN, scotus._BYNAME, scotus._VOLDATES, scotus.FOUND):
             cache.clear()
         con = standin()
         case2md.shared_db = lambda: con
@@ -128,7 +122,7 @@ class Marking(unittest.TestCase):
     def test_suggestion(self):
         got = self.marks(["Smith v. Jones, 494 U.S. 872 (1990). Doe v. Roe, 494 U.S. 872 (1990)."])
         self.assertIn("Smith v. Jones is at 494 U.S. 900", got[0][2]["why"])
-        self.assertIn("Doe v. Roe has no U.S. cite", got[1][2]["why"])
+        self.assertIn("Doe v. Roe at 2 points: the citation is another case's, and it has no U.S. cite", got[1][2]["why"])
 
     def test_self_cite(self):
         self.assertEqual(self.marks(["Brown, 347 U. S. 483."])[0][2], {"ok": "1"})
@@ -237,56 +231,6 @@ class ConstitutionCites(unittest.TestCase):
                           ("United States Constitution, Article III, Section 2", "const:art-3:2")]:
             self.assertEqual(list(lawcites.find(text)["cites"]), [key], text)
         self.assertEqual(dict(lawcites.find("the Constitution, art. 1, sec. 10")["cites"]), {})   # whose? not read
-
-
-class LinkChecks(unittest.TestCase):
-    """CourtListener links a cite by its citation alone; the name written before it is checked against the case linked
-    (Cause of Action v. IRS, 253 F. Supp. 3d 149: "Dale v. IRS, 288 F.Supp.2d 99" links to Phillips v. Pembroke)."""
-
-    def setUp(self):
-        from tribonian import scotus
-        self.S = scotus
-        scotus._NAMES.clear(), scotus._NAMED.clear()
-        self.con = sqlite3.connect(":memory:")
-        self.con.executescript("CREATE TABLE clusters(id, case_name, case_name_short, case_name_full, citation_count, docket_id, date_filed);"
-                               "CREATE TABLE cites(cluster_id, volume, reporter, page);")
-        self.con.executemany("INSERT INTO clusters VALUES(?,?,?,?,?,?,?)", [
-            (1, "Phillips v. Pembroke Real Estate, Inc.", "Phillips", "", 7, 1, "2003-10-24"),
-            (2, "Dale v. Internal Revenue Service", "Dale", "", 104, 2, "2002-11-20"),
-            (3, "Lemon v. Kurtzman", "Lemon", "", 9000, 3, "1971-06-28"),
-            (4, "United States v. Eichman", "Eichman", "", 500, 4, "1990-06-11")])
-        self.con.executemany("INSERT INTO cites VALUES(?,?,?,?)", [
-            (1, "288", "F. Supp. 2d", "89"), (1, "288", "F. Supp. 2d", "99"), (2, "238", "F. Supp. 2d", "99"),
-            (3, "403", "U.S.", "602"), (4, "496", "U.S.", "310")])
-
-    def check(self, cid, vol, rep, page, before):
-        return self.S.link_check(self.con, cid, vol, rep, page, before, ", 105 (D.D.C. 2002).")
-
-    def test_party_has(self):
-        ph = self.S.party_has
-        self.assertTrue(ph("irs", "dale v. internal revenue service"))                   # an initialism
-        self.assertTrue(ph("doj", "smith v. united states department of justice"))
-        self.assertTrue(ph("bichman", "united states v. eichman"))                       # a scanning error
-        self.assertTrue(ph("trs", "burt v. board of trustees"))                           # an abbreviation
-        self.assertFalse(ph("dale", "phillips v. pembroke real estate, inc."))
-
-    def test_typo(self):
-        tint, why = self.check(1, "288", "F. Supp. 2d", "99", "within an agency. Dale v. IRS, ")
-        self.assertEqual(tint, "pink")
-        self.assertIn("likely typo for 238 F. Supp. 2d 99", why)
-        self.assertEqual(self.check(2, "238", "F. Supp. 2d", "99", "See Dale v. IRS, "), ("", ""))   # right: no mark
-
-    def test_not_flagged(self):
-        self.assertEqual(self.check(4, "496", "U.S.", "310", "United States v. Bichman, "), ("", ""))
-        self.assertEqual(self.check(1, "288", "F. Supp. 2d", "99", "Phillips v. Pembroke, "), ("", ""))
-
-    def test_other_caption(self):
-        tint, why = self.check(3, "403", "U.S.", "602", "materials); Earley v. DiCenso, ")
-        self.assertEqual(tint, "red")                    # no typo nearby: another caption, or a miscite
-        self.assertIn("another caption", why)
-
-    def test_typo_of(self):
-        self.assertEqual(self.S.typo_of("26", "Va.", "701", "X is at 5 Va. 701"), "")        # two keystrokes: no
 
 
 @unittest.skipUnless(__import__("importlib").util.find_spec("eyecite"), "eyecite not installed")

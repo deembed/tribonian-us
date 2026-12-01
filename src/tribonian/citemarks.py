@@ -8,6 +8,9 @@
     orange  no source: it exists but nothing here can read it (a LexisNexis-only code, a blocked site, a Westlaw-only
             decision CourtListener does not have)
 
+Which case a cite is, and so its tint, is decided by points (citescore.py); the cites whose points are worth seeing
+are listed after "Cites not resolved", in "How cites were scored".
+
 The yellow marks for old US Code cites (case2md.usc_out) stay as they are and take precedence. Only PDFs are
 marked; the notes are unchanged. CITE_MARKS=0 turns it off. One build at a time per process: reset() at the start
 of a document, section_tex() at its end.
@@ -30,6 +33,8 @@ BAD_LINKS = {}           # cluster id -> (tint, reason, cite text): CourtListene
 def reset():
     del _REG[:]
     BAD_LINKS.clear()
+    from tribonian import citescore
+    citescore.reset()
 
 
 def law_status(key):
@@ -49,22 +54,28 @@ def law_status(key):
     return _LAW[key]
 
 
-def mark(status, inner, text="", reason=""):
-    """inner (TeX) tinted for status; pink, red and orange are also labelled and listed at the end."""
+def mark(status, inner, text="", reason="", audit=None):
+    """inner (TeX) tinted for status; pink, red and orange are also labelled and listed at the end. audit: the
+    cite's index in citescore's audit, when its points are shown at the end (it is labelled for its page then too)."""
     if not CITE_MARKS or not inner.strip() or any(u in inner for u in UNSAFE):
         return inner
     out = "%s{%s}" % (MACRO[status], inner)
-    if status != "ok":
+    if status != "ok" or audit:
         lab = "citemark-%d" % len(_REG)
         _REG.append((status, " ".join((text or "").split()), reason, lab))
         out += "\\label{%s}" % lab
+        if audit:
+            from tribonian import citescore
+            citescore.placed(audit, lab)
     return out
 
 
 def section_tex(esc):
     """The closing part: every pink, red and orange cite once, with its reason and the pages it is on. '' when none."""
-    if not CITE_MARKS or not _REG:
-        return ""
+    from tribonian import citescore
+    scored = citescore.section_tex(esc, MACRO) if CITE_MARKS else ""
+    if not CITE_MARKS or not any(r[0] != "ok" for r in _REG):
+        return scored
     groups = (("pink", "Likely typos in the cite",
                "The case named is in CourtListener at a cite one keystroke away: the right cite is given."),
               ("red", "Likely miscites, or not fetched yet",
@@ -93,7 +104,7 @@ def section_tex(esc):
                        % (MACRO[status] + "{" + esc(text) + "}", " --- {\\footnotesize\\itshape %s}" % esc(reason) if reason else "",
                           pages))
         out.append("\\end{list}\\vspace{6pt}")
-    return "\n".join(out) + "\n"
+    return "\n".join(out) + "\n" + scored
 
 
 def section_md(esc):

@@ -63,7 +63,7 @@ def keep_opinion(r):
 
 # A court's dockets (View Dockets lists a court's opinions newest first: dockets by court, then their clusters).
 COURT_INDEX = "CREATE INDEX IF NOT EXISTS dockets_by_court ON dockets(court_id)"
-# Cases by date: a cite the citations table lacks (most since 2018) is found by name, court and date (scotus.resolve_name).
+# Cases by date: a cite the citations table lacks (most since 2018) is found by name, court and date (scotus.score_full).
 DATE_INDEX = "CREATE INDEX IF NOT EXISTS clusters_by_date ON clusters(date_filed)"
 # Dockets by number: a Westlaw cite ("No. C 07-02299 JF (PR), 2009 WL 773499") is found by its court and docket number.
 NUMBER_INDEX = "CREATE INDEX IF NOT EXISTS dockets_by_number ON dockets(court_id, docket_number)"
