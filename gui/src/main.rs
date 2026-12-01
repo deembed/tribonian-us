@@ -55,7 +55,8 @@ pub struct Queued {
 }
 
 pub enum QueuedJob {
-    /// law: the law flags when it was queued (`App::build_args`: --no-law or --fetch and --fetch-state-law, --cases, --no-coupling)
+    /// law: the closing-section flags when it was queued (`App::build_args`: --no-law or --fetch and --fetch-state-law,
+    /// --cases, --no-cite-audit, --no-coupling)
     Build { quick: bool, law: Vec<String> },
     /// arguments after the interpreter, e.g. casemap.py coupling --cluster N
     Script(Vec<String>),
@@ -122,6 +123,9 @@ pub struct App {
     pub print_law: bool,
     /// "Summarize the cases cited" (off by default): builds end with The Cases Cited (--cases).
     pub cases_cited: bool,
+    /// "Print the cite audit" (on by default): builds end with Citing issues, Cites not resolved and How cites were
+    /// scored; off passes --no-cite-audit (the tints stay).
+    pub cite_audit: bool,
     pub api_cache: HashMap<Page, Result<apisearch::ApiResults, String>>,
     api_pending: std::collections::HashSet<Page>,
     atx: Sender<apisearch::Resp>,
@@ -224,6 +228,7 @@ impl App {
             find_coupling: true,
             print_law: true,
             cases_cited: false,
+            cite_audit: true,
             api_cache: HashMap::new(),
             api_pending: Default::default(),
             atx,
@@ -283,7 +288,8 @@ impl App {
     }
 
     /// The closing-section flags every build passes, from the checkboxes: --no-law when The Law Cited is off (then
-    /// nothing is fetched), else --fetch and --fetch-state-law as ticked; --cases for The Cases Cited.
+    /// nothing is fetched), else --fetch and --fetch-state-law as ticked; --cases for The Cases Cited; --no-cite-audit
+    /// when the cite audit is off.
     pub fn law_args(&self) -> Vec<String> {
         let mut v: Vec<String> = Vec::new();
         if !self.print_law {
@@ -298,6 +304,9 @@ impl App {
         }
         if self.cases_cited {
             v.push("--cases".into());
+        }
+        if !self.cite_audit {
+            v.push("--no-cite-audit".into());
         }
         v
     }

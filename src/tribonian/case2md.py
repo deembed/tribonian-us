@@ -625,23 +625,26 @@ def inline(node, mode, ctx, marks):
             out.append(wrap(inline(k, mode, ctx, marks), *(("**", "**") if mode == "md" else ("\\textbf{", "}"))))
         elif k.tag == "a" and mode != "md" and re.match(r"/opinion/\d+/", k.attrs.get("href", "")):
             inner = inline(k, mode, ctx, marks)          # CourtListener linked it: the case is there, unless the name
-            out.append(citemarks.mark(k.attrs["cm_tint"], inner, k.text(), k.attrs.get("cm_why", ""))   # says otherwise
-                       if k.attrs.get("cm_tint") else citemarks.mark("ok", inner))
+            out.append(citemarks.mark(k.attrs["cm_tint"], inner, k.text(), k.attrs.get("cm_why", ""), k.attrs.get("cm_audit"),
+                                      k.attrs.get("cm_issue"))
+                       if k.attrs.get("cm_tint") else citemarks.mark("ok", inner, audit=k.attrs.get("cm_audit")))   # says otherwise
         elif k.tag == "quoted":                              # wording later opinions reuse (mark_quotes)
             out.append(quote_tex(inline(k, mode, ctx, marks), k.attrs, ctx))
         elif k.tag == "case" and mode != "md":            # a reporter cite found in the text (mark_cases)
             inner = inline(k, mode, ctx, marks)
-            out.append(citemarks.mark("ok", inner) if k.attrs.get("ok") else
+            out.append(citemarks.mark("ok", inner, audit=k.attrs.get("audit")) if k.attrs.get("ok") else
                        citemarks.mark(k.attrs.get("tint") or "red", inner, k.text(),
-                                      k.attrs.get("why") or "no case found for this citation in the local database"))
+                                      k.attrs.get("why") or "no case found for this citation in the local database",
+                                      k.attrs.get("audit"), k.attrs.get("issue")))
         elif (k.tag == "span" and mode != "md" and "no-link" in cls and "citation" in cls
               and not any(k.find(t) is not None for t in ("law", "usc", "a"))):
             inner = inline(k, mode, ctx, marks)          # CourtListener could not link it: mark_cases looked again
             if k.attrs.get("cm_ok"):
-                out.append(citemarks.mark("ok", inner))
+                out.append(citemarks.mark("ok", inner, audit=k.attrs.get("cm_audit")))
             elif k.attrs.get("cm_done"):
                 out.append(citemarks.mark(k.attrs.get("cm_tint") or "red", inner, k.text(),
-                                          k.attrs.get("cm_why") or "no case found for this citation in the local database"))
+                                          k.attrs.get("cm_why") or "no case found for this citation in the local database",
+                                          k.attrs.get("cm_audit"), k.attrs.get("cm_issue")))
             elif k.attrs.get("cm_plain") or not unlinked_is_case(k.text()):
                 out.append(inner)                        # a statute, the Federal Register, a law review: not a case
             else:
@@ -664,7 +667,10 @@ def inline(node, mode, ctx, marks):
                 out.append(wrap(inner, "[[%s|" % note, "]]"))
             elif mode != "md":
                 st, why = citemarks.law_status(key)
-                tinted = citemarks.mark(st, inner, k.text(), why)
+                from tribonian import citescore              # one candidate: the provision, its text here or not
+                audit = citescore.record(k.text(), citescore.single(key, st, why, "law_local",
+                                                                    "law_nosrc" if st == "orange" else "law_missing"))
+                tinted = citemarks.mark(st, inner, k.text(), why, audit)
                 out.append(wrap(tinted, "\\hyperlink{%s}{" % target, "}") if target else tinted)
             else:
                 out.append(inner)
@@ -827,55 +833,46 @@ def resolve_case_cite(con, c, before, after, doc):
         cid = doc.supra(c.name)
         doc.last = (cid, "")
         return {"ok": "1"} if cid else None
-    if c.kind == "pin":                          # "494 U.S. at 890": marked only when the name finds the case
+    if c.kind == "pin":                          # "494 U.S. at 890": marked only when something names the case
         rep = next((r for r in c.reps if scotus.resolve_pin(con, c.vol, r, c.page, before)), c.rep)
-        cid = scotus.resolve_pin(con, c.vol, rep, c.page, before) or scotus.found_again(c.vol, c.rep, c.page, pin=True)
-        start = None
-        if not cid and doc.in_volume(c.vol, c.rep):     # "Smith, 494 U.S. at 850": the case cited in full here
-            cid, start = doc.in_volume(c.vol, c.rep)
-        doc.last = (cid, "")
-        if not cid:
+        v = scotus.score_pin(con, c.vol, rep, c.page, before, scotus.found_near(c.vol, c.rep, c.page),
+                             doc.in_volume(c.vol, c.rep))
+        if v is None:
+            doc.last = (None, "")
             return None
-        why = scotus.pin_outside(con, cid, c.vol, rep, c.page, start=start)
-        if why:                                  # the page is not inside that case: a likely miscite
-            doc.last = None
-            return {"why": why}
-        return {"ok": "1"}
-    vol, rep, page, why = c.vol, c.rep, c.page, ""
+        doc.last = (v.target, "") if v.status == "ok" else None
+        return _verdict_attrs(v, c)
+    vol, rep, page = c.vol, c.rep, c.page
     own = getattr(doc, "own", ())
     if doc.own_id and any("%s %s %s" % (vol, r, page) in own for r in c.reps):   # the case citing itself
         doc.cite(doc.own_id, "", before, (vol, rep, page))
         return {"ok": "1"}
-    rep = next((r for r in c.reps if scotus.resolve(con, vol, r, page, before)), rep)
-    cid = scotus.resolve(con, vol, rep, page, before)
-    if cid:                                      # found by its citation: does the text agree?
-        pin = re.match(r",\s*(\d{1,5})(?:[-–]\d+)?(?!\d)(?!\s+[A-Z])", after)   # "494 U.S. 872, 890", not ", 110 S. Ct."
-        why = scotus.name_mismatch(con, cid, vol, rep, page, before)
-        if why:                                  # the name written is another case: say where that one is
-            why += scotus.named_instead(con, vol, rep, page, before, after, cid)
-        elif pin and page.isdigit():
-            why = scotus.pin_outside(con, cid, vol, rep, pin.group(1), start=page)
-        if why:
-            cid = None
-    if not cid and not why:
-        cid = scotus.found_again(vol, rep, page)
-    if not cid and not why:                      # no such citation in the data: try the name, court and date
-        cid, why = scotus.resolve_name(con, vol, rep, page, before, after)
-        if not cid and not why:                  # a RECAP docket by its number (Westlaw cites of district orders)
-            d = scotus.resolve_docket(con, before, after)
-            cid = ("docket", d[0]) if d else None
-        if not cid and not why:                  # "the Tenth Circuit's opinion is reported at …": the case below
-            cid = scotus.below_for(before)
-        if cid:
-            scotus.FOUND[(vol, rep, page)] = cid
-    doc.cite(cid, why, before, (vol, rep, page))
+    v = scotus.score_full(con, vol, list(c.reps), page, before, after, scotus.found_again(vol, rep, page))
+    cid = v.target if v.status == "ok" else None
     if cid:
-        return {"ok": "1"}
-    if why:
-        fix = scotus.typo_of(vol, rep, page, why)
-        return {"why": "likely typo for %s: %s" % (fix, why), "tint": "pink"} if fix else {"why": why}
-    return {"why": "Westlaw only: CourtListener has no copy, by citation, name or docket number", "tint": "orange"} \
-        if c.rep == "WL" else {}
+        scotus.FOUND[(vol, rep, page)] = cid
+    doc.cite(cid, v.why if v.status != "ok" else "", before, (vol, rep, page))
+    if c.rep == "WL" and v.status == "red" and not v.target:   # no candidate settles it: a Westlaw-only decision
+        a = _verdict_attrs(v, c)
+        a.update(tint="orange", why="Westlaw only: CourtListener has no copy, by citation, name or docket number"
+                 + ("; " + v.why if v.why else ""))
+        return a
+    return _verdict_attrs(v, c)
+
+
+def _verdict_attrs(v, c):
+    """A citescore.Verdict -> the <case> mark's attributes, with its audit index when the PDF should show its points."""
+    from tribonian import citescore
+    a = {"ok": "1"} if v.status == "ok" else {"why": v.why or ("no case found for this citation in the local database"
+                                                               if not v.cands else "")}
+    if v.status == "pink":
+        a["tint"] = "pink"
+    if v.status != "ok" and v.target:            # the case is known; the cite does not fit it
+        a["issue"] = "1"
+    idx = citescore.record(c.text if hasattr(c, "text") else "", v)
+    if idx:
+        a["audit"] = idx
+    return a
 
 
 CL_LINK_RE = re.compile(r"/opinion/(\d+)/")
@@ -903,23 +900,29 @@ def unlinked_is_case(text):
 def check_link(con, a, cid, text, prev, nxt):
     """A cite CourtListener linked to cluster cid (text: the link's citation span). CourtListener links by the citation
     alone, so a mistyped volume or page links to whatever case is there ("Dale v. IRS, 288 F.Supp.2d 99" -> Phillips
-    v. Pembroke Real Estate). The name written before it is checked against the linked case (scotus.link_check); a
+    v. Pembroke Real Estate). The name written before it is checked against the linked case (scotus.score_link); a
     short form CourtListener linked to the same wrong case ("the Dale case") is marked like the cite it followed.
     Sets cm_tint/cm_why on the link; -> True when flagged."""
-    from tribonian import citefind, scotus
+    from tribonian import citefind, citescore, scotus
     full = [c for c in citefind.find(text) if c.kind == "full"]
     if full:
         c = full[0]
-        tint, why = scotus.link_check(con, cid, c.vol, c.rep, c.page, prev + text[:c.start], text[c.end:] + nxt)
+        v = scotus.score_link(con, cid, c.vol, c.rep, c.page, prev + text[:c.start], text[c.end:] + nxt)
+        tint, why = ("", "") if v.status == "ok" else (v.status, v.why)
+        idx = citescore.record(text, v)
+        if idx:
+            a.attrs["cm_audit"] = idx
+        if tint and v.target:
+            a.attrs["cm_issue"] = "1"
         if tint:
             citemarks.BAD_LINKS[cid] = (tint, why, " ".join(text.split()))
     elif cid in citemarks.BAD_LINKS and not citefind.find(text):
         tint, _, cite = citemarks.BAD_LINKS[cid]
-        names = scotus._NAMES.get(cid, ("", ""))[1]
+        names = scotus._info(con, cid)[1]
         words = [w for w in re.findall(r"[a-z]{3,}", scotus._ascii(text).lower()) if w not in scotus.NAME_STOP]
         if not words or any(scotus.party_has(w, names) for w in words):
             return False                         # it names the linked case after all
-        why = "CourtListener links this to %s, following the miscite %s" % (scotus._NAMES[cid][0], cite)
+        why = "CourtListener links this to %s, following the miscite %s" % (scotus._info(con, cid)[0], cite)
     else:
         return False
     if tint:
@@ -1007,7 +1010,11 @@ def mark_dockets(kids, con, flat):
             ok, why, tint = scotus.docket_only(con, m.group(1), (k[m.end():] + nxt)[:200], ROOT / "cases" / "scotus")
             if tint is None:
                 continue
-            e = El("case", {"ok": "1"} if ok else dict({"why": why}, **({"tint": tint} if tint else {})))
+            from tribonian import citescore              # one candidate: the docket, found or not
+            audit = citescore.record(m.group(0), citescore.single(
+                "No. " + m.group(1), "ok" if ok else tint or "red", why, "docket_here", "docket_none", "docket found"))
+            e = El("case", dict({"ok": "1"} if ok else dict({"why": why}, **({"tint": tint} if tint else {})),
+                                **({"audit": audit} if audit else {})))
             e.kids.append(m.group(0))
             out += [k[at:m.start()], e]
             at = m.end()
@@ -2410,10 +2417,10 @@ LEGEND_SPOT = "%%MARK-LEGEND%%\n"
 LEGEND_ROWS = [   # (macro that shows it is used, sample, explanation)
     ("\\citeok{", "\\citeok{463 U.S. 29}", "cite checked: the case is in CourtListener (found by citation, case name or "
      "docket number), or the law's text is stored here"),
-    ("\\citebad{", "\\citebad{761 F. App'x 732}", "not found, or not fetched yet: a likely miscite, or law whose text "
-     "is not here; listed with the reason in Cites not resolved"),
+    ("\\citebad{", "\\citebad{761 F. App'x 732}", "a cite that does not fit its case (a pin page outside it; listed "
+     "in Citing issues), or not found or not fetched yet (listed in Cites not resolved), with the reason"),
     ("\\citemis{", "\\citemis{288 F. Supp. 2d 99}", "likely typo: the case named is at a cite one keystroke "
-     "away (238 F. Supp. 2d 99); listed with the right cite in Cites not resolved"),
+     "away (238 F. Supp. 2d 99); listed with the right cite in Citing issues"),
     ("\\citensrc{", "\\citensrc{2009 WL 773499}", "no source: it exists, but nothing here can read it (a "
      "LexisNexis-only code, a Westlaw-only decision); listed in Cites not resolved"),
     ("\\uscmark{", "\\uscmark{42 U.S.C. \\S\\ 1983}", "a US Code section changed since the decision, with a tag: "
@@ -4771,6 +4778,8 @@ def main():
     b.add_argument("--fetch", action="store_true", help="download the text of cited federal law that is not local "
                    "(C.F.R. titles, the U.S. Constitution); a refusal or a dropped connection is reported and the build goes on")
     b.add_argument("--no-law", dest="law", action="store_false", help="leave out The Law Cited (the cited provisions’ text at the end of the PDF) and fetch nothing; the note keeps its list")
+    b.add_argument("--no-cite-audit", dest="cite_audit", action="store_false",
+                   help="leave out the closing cite audit: Citing issues, Cites not resolved and How cites were scored, in the PDF and the note; the tints stay")
     b.add_argument("--cases", action="store_true", help="end the PDF with The Cases Cited: each cited case once, with its "
                    "reporter summary or syllabus, else how later courts describe it")
     b.add_argument("--fetch-state-law", dest="fetch_state_law", action="store_true",
@@ -4815,12 +4824,15 @@ def main():
     rb.add_argument("--fetch", action="store_true", help="download the text of cited federal law that is not local "
                     "(C.F.R. titles, the U.S. Constitution); a refusal or a dropped connection is reported and the build goes on")
     rb.add_argument("--no-law", dest="law", action="store_false", help="leave out The Law Cited (the cited provisions’ text at the end of the PDF) and fetch nothing; the note keeps its list")
+    rb.add_argument("--no-cite-audit", dest="cite_audit", action="store_false",
+                     help="leave out the closing cite audit: Citing issues, Cites not resolved and How cites were scored, in the PDF and the note; the tints stay")
     rb.add_argument("--cases", action="store_true", help="end the PDF with The Cases Cited: each cited case once, with its "
                    "reporter summary or syllabus, else how later courts describe it")
     rb.add_argument("--fetch-state-law", dest="fetch_state_law", action="store_true",
                     help="download and build the cited state law that is not local (each code's item: a title or chapter)")
     rb.set_defaults(func=recap_build)
     args = ap.parse_args()
+    citemarks.audit(getattr(args, "cite_audit", True))
     args.func(args)
 
 

@@ -2186,7 +2186,7 @@ fn cocited_page(app: &mut App, ui: &mut Ui, c: &CoCited) {
 
 /// The checkboxes beside every Build button (case, docket, RECAP), the same everywhere: "Print the law cited"
 /// (off: --no-law), "Fetch federal law" (--fetch) and "Fetch state law" (--fetch-state-law), both greyed out when
-/// nothing is printed, and "Summarize the cases cited" (--cases).
+/// nothing is printed, "Summarize the cases cited" (--cases) and "Print the cite audit" (off: --no-cite-audit).
 /// `what`: "case", "filings" or "documents", for the hover text.
 pub fn law_checkboxes(ui: &mut egui::Ui, app: &mut App, what: &str) {
     ui.checkbox(&mut app.print_law, "Print the law cited").on_hover_text(format!(
@@ -2206,6 +2206,11 @@ pub fn law_checkboxes(ui: &mut egui::Ui, app: &mut App, what: &str) {
     ui.checkbox(&mut app.cases_cited, "Summarize the cases cited").on_hover_text(format!(
         "end the PDF with The Cases Cited: each case the {what} cite, once, with CourtListener's reporter summary or \
          syllabus where it has one, otherwise the parentheticals later courts most often wrote about it (--cases)."
+    ));
+    ui.checkbox(&mut app.cite_audit, "Print the cite audit").on_hover_text(format!(
+        "end the PDF and the note with the cite audit: Citing issues (cites whose case is found but the cite does not \
+         fit it), Cites not resolved, and How cites were scored (each unsettled cite's candidates and their \
+         points). Off: --no-cite-audit; the {what}'s cites are still tinted."
     ));
 }
 
