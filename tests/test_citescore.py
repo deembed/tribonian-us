@@ -141,6 +141,17 @@ class Jouppi(unittest.TestCase):
         self.assertLess(md.index("## Citing issues"), md.index("- 538 U.S. 11 — *%s*" % v.why))
         self.assertLess(md.index("## Cites not resolved"), md.index("- 169 N.E.3d 361 — *no case found*"))
 
+    def test_no_audit(self):                     # --no-cite-audit: no closing parts; the tints stay
+        from tribonian import citemarks
+        citemarks.reset()
+        self.assertIn("citebad", citemarks.mark("red", "169 N.E.3d 361", "169 N.E.3d 361", "no case found"))
+        try:
+            citemarks.AUDIT = False
+            self.assertEqual((citemarks.section_tex(lambda t: t), citemarks.section_md(lambda t: t)), ("", []))
+        finally:
+            citemarks.AUDIT = True
+        self.assertIn("Cites not resolved", citemarks.section_tex(lambda t: t))
+
     def test_abbreviated_name(self):             # "Servs." finds no "Services"; June Medical's own orders do not compete
         v = self.full("591", "U.S.", "299", "weighed.’” June Med. Servs. v. Russo, ", ", 348 (2020) (Roberts, C.J.)")
         self.assertEqual((v.status, v.target), ("ok", 13))

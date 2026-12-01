@@ -3736,6 +3736,8 @@ def main():
     b.add_argument("--coupling", action=argparse.BooleanOptionalAction, default=True,
                    help="appendix: the decided cases that cite the most of the same cases as each side's filings and as "
                         "the decision below (default; needs tribonian cocite prep; --no-coupling leaves it out)")
+    b.add_argument("--no-cite-audit", dest="cite_audit", action="store_false",
+                   help="leave out the closing cite audit: Citing issues, Cites not resolved and How cites were scored, in the PDF and the note; the tints stay")
     b.add_argument("--cases", action="store_true", help="end the PDF with The Cases Cited: each cited case once, with its "
                    "reporter summary or syllabus, else how later courts describe it")
     b.set_defaults(func=build_cmd)
@@ -3762,6 +3764,8 @@ def main():
     r.add_argument("--days", type=int, default=RECENT_DAYS, help="how far back (default %d)" % RECENT_DAYS)
     r.set_defaults(func=recent)
     args = ap.parse_args()
+    from tribonian import citemarks
+    citemarks.audit(getattr(args, "cite_audit", True))
     args.func(args)
 
 

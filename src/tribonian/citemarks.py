@@ -13,12 +13,22 @@ are listed after "Cites not resolved", in "How cites were scored".
 
 The yellow marks for old US Code cites (case2md.usc_out) stay as they are and take precedence. Only PDFs are
 marked; the notes are unchanged. CITE_MARKS=0 turns it off. One build at a time per process: reset() at the start
-of a document, section_tex() at its end.
+of a document, section_tex() at its end. CITE_AUDIT=0 or --no-cite-audit (audit()) leaves the closing parts out;
+the tints stay.
 """
 import os
 import re
 
 CITE_MARKS = os.environ.get("CITE_MARKS", "1") != "0"
+AUDIT = os.environ.get("CITE_AUDIT", "1") != "0"         # the closing parts (--no-cite-audit leaves them out)
+
+
+def audit(on):
+    """Print the closing cite audit or not (--no-cite-audit); CITE_AUDIT=0 passes it to builds this one runs."""
+    global AUDIT
+    AUDIT = bool(on)
+    if not on:
+        os.environ["CITE_AUDIT"] = "0"
 MACRO = {"ok": "\\citeok", "red": "\\citebad", "orange": "\\citensrc", "pink": "\\citemis"}
 # A tint is ulem's \markoverwith, set word by word: anything that writes to the .aux, sets a target or a footnote
 # mark, or is itself a ulem mark, stays unmarked rather than risk the build.
@@ -102,7 +112,7 @@ def section_tex(esc):
     """The closing parts, Citing issues and Cites not resolved: every pink, red and orange cite once, with its reason
     and the pages it is on; then citescore's How cites were scored. '' when none."""
     from tribonian import citescore
-    if not CITE_MARKS:
+    if not CITE_MARKS or not AUDIT:
         return ""
     out = []
     for title, bid, note, groups in SECTIONS:
@@ -132,7 +142,7 @@ def section_tex(esc):
 def section_md(esc):
     """The note's '## Citing issues' and '## Cites not resolved': the PDF's pink, red and orange cites, once each with
     their reason and count. Call after the PDF's render (the marks are registered as it renders). [] when none."""
-    if not CITE_MARKS or not _REG:
+    if not CITE_MARKS or not AUDIT or not _REG:
         return []
     L = []
     for title, _, note, groups in SECTIONS:

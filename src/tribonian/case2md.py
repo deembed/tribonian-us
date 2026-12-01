@@ -4778,6 +4778,8 @@ def main():
     b.add_argument("--fetch", action="store_true", help="download the text of cited federal law that is not local "
                    "(C.F.R. titles, the U.S. Constitution); a refusal or a dropped connection is reported and the build goes on")
     b.add_argument("--no-law", dest="law", action="store_false", help="leave out The Law Cited (the cited provisions’ text at the end of the PDF) and fetch nothing; the note keeps its list")
+    b.add_argument("--no-cite-audit", dest="cite_audit", action="store_false",
+                   help="leave out the closing cite audit: Citing issues, Cites not resolved and How cites were scored, in the PDF and the note; the tints stay")
     b.add_argument("--cases", action="store_true", help="end the PDF with The Cases Cited: each cited case once, with its "
                    "reporter summary or syllabus, else how later courts describe it")
     b.add_argument("--fetch-state-law", dest="fetch_state_law", action="store_true",
@@ -4822,12 +4824,15 @@ def main():
     rb.add_argument("--fetch", action="store_true", help="download the text of cited federal law that is not local "
                     "(C.F.R. titles, the U.S. Constitution); a refusal or a dropped connection is reported and the build goes on")
     rb.add_argument("--no-law", dest="law", action="store_false", help="leave out The Law Cited (the cited provisions’ text at the end of the PDF) and fetch nothing; the note keeps its list")
+    rb.add_argument("--no-cite-audit", dest="cite_audit", action="store_false",
+                     help="leave out the closing cite audit: Citing issues, Cites not resolved and How cites were scored, in the PDF and the note; the tints stay")
     rb.add_argument("--cases", action="store_true", help="end the PDF with The Cases Cited: each cited case once, with its "
                    "reporter summary or syllabus, else how later courts describe it")
     rb.add_argument("--fetch-state-law", dest="fetch_state_law", action="store_true",
                     help="download and build the cited state law that is not local (each code's item: a title or chapter)")
     rb.set_defaults(func=recap_build)
     args = ap.parse_args()
+    citemarks.audit(getattr(args, "cite_audit", True))
     args.func(args)
 
 
