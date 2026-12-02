@@ -1039,6 +1039,11 @@ def longest_run(sent_words, grams, text_words, k):
     return (best, best_at) if best >= k else (0, 0)
 
 
+# party-name words too common to say which case a sentence names
+GENERIC_PARTY = {"united", "states", "state", "people", "commonwealth", "city", "county", "company", "corporation", "inc",
+                 "ex", "rel", "parte", "in", "re", "matter", "estate", "secretary", "director", "warden", "commissioner"}
+
+
 class Lineage:
     """Follow a sentence's wording back through the citation graph. Step 1 = the cases this
     case cites; a case is followed further only if it contains the wording itself, so the
@@ -1087,6 +1092,31 @@ class Lineage:
                                        "words": n, "run": " ".join(sw[at:at + n])}
                 seen.add(o[0])
         return sorted(found.values(), key=lambda f: (f["date"], f["cluster"]))
+
+    def paraphrases(self, sentence, k=3):
+        """The cases this case cites that the sentence names, each with the longest run of words they share (>= k,
+        else 0). For a sentence trace() calls original: "As long ago as Mooney v. Holohan ... this Court made clear
+        that ..." restates Mooney in its own words, so the wording is new but the rule is not. Party names, "v" and
+        numbers are blanked first, so the citation inside the sentence can't count as shared wording."""
+        sw = norm(sentence).split()
+        out = []
+        for oid in [r[0] for r in self.con.execute(
+                "SELECT DISTINCT cited FROM edges WHERE citing IN (%s)" % ",".join("?" * len(self.start)), self.start)]:
+            o = self.opinion(oid)
+            if not o or o[0] == self.own or any(f["cluster"] == o[0] for f in out):
+                continue
+            parties = {w for w in norm(o[1]).split() if len(w) > 3 and w not in GENERIC_PARTY}
+            if not parties & set(sw):
+                continue
+            masked = ["\x00" if w in parties or w == "v" or w.isdigit() else w for w in sw]
+            grams = {}
+            for s in range(len(masked) - k + 1):
+                if "\x00" not in masked[s:s + k]:
+                    grams.setdefault(tuple(masked[s:s + k]), []).append(s)
+            n, at = longest_run(masked, grams, o[4], k)
+            out.append({"cluster": o[0], "case": o[1], "date": o[2], "court": o[3], "words": n,
+                        "run": " ".join(masked[at:at + n]) if n else ""})
+        return sorted(out, key=lambda f: (f["date"], f["cluster"]))
 
 
 def case_label(name, cites, court, year, cluster_id):
@@ -1204,7 +1234,7 @@ def cmd_citedby(args):
           "then the cases those cite, for as long as the words keep turning up; it sees verbatim language only, and only along "
           "citation links CourtListener recorded." % (format(len(parens), ","), format(nm, ","), round(100 * nm / max(len(parens), 1)), format(len(parens), ",")), ""]
     tracer = Lineage(con, cid, op_ids, args.min_run, args.steps) if have_text else None
-    lineages = {}
+    lineages, paraphrased = {}, {}
     for rank, (i, k) in enumerate(credited.most_common(args.top), 1):
         L += ["%d. **%d** (%.0f%%) · %s" % (rank, k, 100 * k / len(parens), where(src[i])),
               "   > %s" % c.esc(src[i]["text"], "md"),
@@ -1222,6 +1252,12 @@ def cmd_citedby(args):
                         len(chain) - 5, chain[5]["date"][:4], chain[-1]["date"][:4]))
             else:
                 L.append("   Wording original to this case: none of the cases it cites shares %d consecutive words of it." % args.min_run)
+                para = paraphrased[i] = tracer.paraphrases(src[i]["text"])
+                for f in para:
+                    e = index.get(str(f["cluster"]))
+                    name = "[[%s|%s]]" % (e["slug"], c.esc(e["short"] or e["name"], "md")) if e else "[%s](%s)" % (c.esc(f["case"], "md"), c.opinion_url(f["cluster"], f["case"]))
+                    L.append("   - but it names %s %s (%s), and restates it in its own words: %s" % (
+                        f["date"][:4], name, f["court"], "shares only “%s” (%d words)" % (f["run"], f["words"]) if f["words"] else "no 3 words in common"))
         L.append("")
     if unmatched:
         L += ["Paraphrases that matched no sentence, highest-scored first:", ""]
@@ -1326,7 +1362,8 @@ def cmd_citedby(args):
     (workdir / "section.md").write_text("\n".join(L), encoding="utf-8")
     (workdir / "results.json").write_text(json.dumps({
         "cluster": cid, "bulk_date": stamp, "citing_opinions": N, "depth": depth,
-        "sentences_credited": [{"n": k, "where": where(src[i]), "text": src[i]["text"], "lineage": lineages.get(i)}
+        "sentences_credited": [{"n": k, "where": where(src[i]), "text": src[i]["text"], "lineage": lineages.get(i),
+                                "paraphrases": paraphrased.get(i)}
                                for i, k in credited.most_common()],
         "text_results": [{"opinion": x["id"], "depth": x["depth"], "pins": x["pins"], "signals": x["signals"],
                           "treatment": x["treatment"], "quoted_sentences": x["quoted"], "other_pins": x["other_pins"],
