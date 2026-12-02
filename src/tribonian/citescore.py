@@ -18,6 +18,7 @@ POINTS = {
     # where a candidate came from
     "exact":       (5, "the citation is its own: %s"),
     "linked":      (5, "CourtListener links the cite to it"),
+    "online":      (5, "the citation is its own on CourtListener online, not in the local data: %s"),
     "keystroke":   (2, "a citation one keystroke away is its own: %s"),
     "parallel":    (2, "before 1880, in a series numbered two ways: %s"),
     "earlier":     (5, "the same cite was found earlier in this build"),

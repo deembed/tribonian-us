@@ -2449,6 +2449,18 @@ def legend_tex(body):
             "\\parsep=0pt\\topsep=0pt\\renewcommand\\makelabel[1]{#1\\hfil}}\n%s\\end{list}}\\par\n" % lines)
 
 
+def ops_text(o):
+    """A document's text, its parts' blocks in order (for looking its cites up before it is marked)."""
+    out = []
+    def walk(part):
+        out.extend(el.text() for _, el in part.blocks if el is not None)
+        for c in part.children:
+            walk(c)
+    if o.get("tree") is not None:
+        walk(o["tree"])
+    return "\n".join(out)
+
+
 def render_tex(meta, ops, fontpkg, style):
     from tribonian.render import PREAMBLE, RULES
     toc = meta.get("toc", True)              # contents page: cases, dockets, scotus.py (US Code has its own render_tex)
@@ -2477,6 +2489,12 @@ def render_tex(meta, ops, fontpkg, style):
     stage = None                             # scotus.py: documents grouped under top-level outline entries
     base = 1 if meta.get("stages") else 0    # outline level of a document: under its stage, else at the top
     from tribonian import citefind
+    if citemarks.CITE_MARKS and shared_db() is not None:   # cites the local data lacks: CourtListener, one request
+        from tribonian import scotus
+        asked = scotus.prefetch_online(shared_db(), "\n".join(ops_text(o) for o in ops))
+        if asked:
+            print("looked up %d cite%s not in the local data on CourtListener" % (asked, "" if asked == 1 else "s"),
+                  file=sys.stderr)
     for n, o in enumerate(ops):
         citefind.DOC.reset(meta.get("cites") or (), meta.get("cluster"))   # Id./supra never reach back past it
         ctx = o["ctx"]

@@ -58,7 +58,7 @@ def db():
 
 
 def fresh():
-    for cache in (S._CINFO, S._OWN, S._BYNAME, S._STARTS, S._VOLDATES, S.FOUND, S._COURTS):
+    for cache in (S._CINFO, S._OWN, S._BYNAME, S._STARTS, S._VOLDATES, S.FOUND, S._COURTS, S._ONLINE):
         cache.clear()
 
 
@@ -176,6 +176,35 @@ class Jouppi(unittest.TestCase):
 
     def test_docket_court_only(self):            # "(1st Cir.)" names the court; no date needed to look it up
         self.assertEqual(S.COURT_LEAD_RE.match(" (1st Cir.). One decorated").group(1).strip(), "1st Cir.")
+
+    def test_online(self):                       # not in the local data; CourtListener has it online
+        S._ONLINE[("120", "F.4th", "223")] = [{"id": 99001, "case_name": "Andrew Hanson v. District of Columbia",
+                                                "date_filed": "2024-10-29", "citation_count": 4,
+                                                "citations": [{"volume": 120, "reporter": "F.4th", "page": 223}]}]
+        v = self.full("120", "F.4th", "223", "magazines), with Hanson v. District of Columbia, ", ", 232 (D.C. Cir. 2024)")
+        self.assertEqual((v.status, v.target), ("ok", 99001))
+        self.assertTrue(v.winner.has("online") and v.winner.has("name_both"))
+
+    def test_prefetch(self):                     # one request for every cite the local data lacks; cached after
+        from unittest import mock
+        from tribonian import case2md, keystore, tconfig
+        asked = []
+        def call(url, tok, data=None, soft=False):
+            asked.append(data["text"])
+            return [{"citation": "120 F.4th 223", "start_index": 0, "status": 200,
+                     "clusters": [{"id": 99001, "case_name": "Hanson v. District of Columbia"}]},
+                    {"citation": "145 S. Ct. 1534", "start_index": 15, "status": 404, "clusters": []}]
+        import tempfile, pathlib
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(case2md, "call", call), \
+                mock.patch.object(case2md, "CASES", pathlib.Path(d)), mock.patch.object(case2md, "budget_left", lambda: 99), \
+                mock.patch.object(keystore, "lookup", lambda: ("tok", "test")), mock.patch.object(tconfig, "online", lambda: True):
+            text = "Hanson, 120 F.4th 223 (2024); Snope, 145 S. Ct. 1534 (2025); Riley, 573 U.S. 373; Heller, 554 U.S. 570."
+            self.assertEqual(S.prefetch_online(self.con, text), 3)      # 554 U.S. 570 is local: not asked
+            self.assertEqual(asked, ["120 F.4th 223; 145 S. Ct. 1534; 573 U.S. 373; "])
+            self.assertEqual([c["id"] for c in S._online_cached(("120", "F.4th", "223"))], [99001])
+            self.assertEqual(S._online_cached(("145", "S. Ct.", "1534")), [])
+            S._ONLINE.clear()
+            self.assertEqual(S.prefetch_online(self.con, text), 0)      # the disk cache answers now
 
     def test_abbreviated_name(self):             # "Servs." finds no "Services"; June Medical's own orders do not compete
         v = self.full("591", "U.S.", "299", "weighed.’” June Med. Servs. v. Russo, ", ", 348 (2020) (Roberts, C.J.)")

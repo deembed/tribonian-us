@@ -29,7 +29,7 @@ PDF for the tablet plus Obsidian notes, and the authorities the parties fight ov
 
 No language model anywhere: regular expressions, text layout, set arithmetic.
 """
-import argparse, json, re, sqlite3, subprocess, sys, urllib.parse
+import argparse, json, re, sqlite3, subprocess, sys, time, urllib.parse
 from difflib import SequenceMatcher
 from collections import Counter, OrderedDict
 from datetime import date, datetime
@@ -1390,6 +1390,90 @@ def _typo(rep):
     return fix
 
 
+# ---------------------------------------------------------------- online: citations the local data lacks
+# The bulk data has gaps (Riley v. California, 573 U.S. 373, is not in it) and ends at the quarterly dump. A PDF's
+# cites with no case at their citation locally are looked up on CourtListener's citation-lookup API, all of them in
+# one request per build (up to 250), before the PDF is marked (prefetch_online). Results are kept in
+# cases/api/citations/: a citation found, for good; one not found, for 30 days. Offline mode, no token, or no API
+# requests left today: nothing is asked, and what is cached still counts.
+ONLINE_TTL = 30 * 86400
+_ONLINE = {}                     # (volume, reporter, page) -> [cluster dict], [] when looked up and not found
+
+
+def _online_path(key):
+    from tribonian import case2md
+    return case2md.CASES / "api" / "citations" / ("%s.json" % re.sub(r"[^A-Za-z0-9]+", "_", " ".join(key)).strip("_"))
+
+
+def _online_cached(key):
+    """The cached lookup for a citation (a list, maybe empty), or None when there is none or it has expired."""
+    if key in _ONLINE:
+        return _ONLINE[key]
+    p = _online_path(key)
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not d.get("clusters") and time.time() - d.get("stamp", 0) > ONLINE_TTL:
+        return None
+    _ONLINE[key] = d.get("clusters") or []
+    return _ONLINE[key]
+
+
+def prefetch_online(con, text):
+    """Look up on CourtListener, in one request, every full cite in text that has no case at its citation locally
+    and is not cached. -> how many were asked."""
+    from tribonian import case2md, citefind, keystore, tconfig
+    want, seen = [], set()
+    for c in citefind.find(text):
+        key = (c.vol, c.rep, c.page)
+        if c.kind != "full" or key in seen or "WL" in c.rep or "LEXIS" in c.rep:
+            continue
+        seen.add(key)
+        if any(con.execute("SELECT 1 FROM cites WHERE volume=? AND reporter=? AND page=?", (c.vol, r, c.page)).fetchone()
+               for r in c.reps) or _online_cached(key) is not None:
+            continue
+        want.append(key)
+    tok = keystore.lookup()[0] if tconfig.online() else ""
+    if not want or not tok or case2md.budget_left() < 1:
+        return 0
+    want = want[:250]                            # the endpoint looks up at most 250 citations a request
+    text, starts = "", []
+    for key in want:
+        starts.append(len(text))
+        text += " ".join(key) + "; "
+    hits = case2md.call(case2md.API + "/citation-lookup/", tok, {"text": text}, soft=(400, 403, 404)) or []
+    found = {}
+    for h in hits:
+        at = h.get("start_index")
+        i = max((n for n, s in enumerate(starts) if at is not None and s <= at), default=None)
+        if i is not None and h.get("status") in (200, 300):
+            found.setdefault(i, []).extend(
+                {k: cl.get(k) for k in ("id", "case_name", "case_name_short", "case_name_full", "date_filed",
+                                        "citation_count", "citations", "absolute_url")} for cl in h.get("clusters") or [])
+    for i, key in enumerate(want):
+        _ONLINE[key] = found.get(i, [])
+        p = _online_path(key)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"stamp": time.time(), "clusters": _ONLINE[key]}, ensure_ascii=False), encoding="utf-8")
+    return len(want)
+
+
+def _online_cands(con, cands, vol, rep, page):
+    """The cases CourtListener has online at this citation (prefetch_online), as candidates. Their names, dates and
+    cites come from the lookup, since the local data does not have them."""
+    for cl in _online_cached((vol, rep, page)) or []:
+        cid = cl.get("id")
+        if not isinstance(cid, int):
+            continue
+        if not _info(con, cid)[0]:
+            names = " ".join(cl.get(k) or "" for k in ("case_name", "case_name_short", "case_name_full"))
+            _CINFO[cid] = (cl.get("case_name") or cl.get("case_name_full") or "", _ascii(names).lower(),
+                           cl.get("citation_count") or 0, (cl.get("date_filed") or "")[:4], "")
+            _OWN[cid] = [(str(x.get("volume")), x.get("reporter"), str(x.get("page"))) for x in cl.get("citations") or []]
+        _cand(con, cands, cid).add("online", "%s %s %s" % (vol, rep, page))
+
+
 def score_full(con, vol, reps, page, before, after, found=None, in_doc=None):
     """A full case cite ("494 U.S. 872") -> citescore.Verdict. reps: the reporter as written and its spellings.
     in_doc: (cluster id, first page) of the case this document cited in full in this volume, for a page written
@@ -1405,6 +1489,8 @@ def score_full(con, vol, reps, page, before, after, found=None, in_doc=None):
             other = con.execute("SELECT volume, reporter, page FROM cites WHERE cluster_id=? AND page=? AND reporter != ?",
                                 (r[0], page, rep)).fetchone()
             _cand(con, cands, r[0]).add("parallel", " ".join(other) if other else page)
+    if not cands:                                # not in the local data: CourtListener online (prefetch_online)
+        _online_cands(con, cands, vol, rep, page)
     if not cands and in_doc and isinstance(in_doc[0], int) and str(in_doc[1]).isdigit() and page.isdigit() \
             and int(in_doc[1]) < int(page) and in_doc[0] != found:      # inside the case cited in full: a missing "at"
         c = _cand(con, cands, in_doc[0]).add("in_doc").add("no_at", "%s %s %s" % (vol, rep, in_doc[1]))
@@ -1615,7 +1701,8 @@ def authorities(con, text):
         if con is not None:                            # by points (score_full), as the PDF's tints are
             end = CITE_RE.match(t, pos)
             v = score_full(con, vol, list(c.reps), page, t[max(0, pos - 160):pos], t[end.end():end.end() + 160] if end else "")
-            cid = v.target if v.status in ("ok", "pink") and isinstance(v.target, int) else None
+            cid = v.target if v.status in ("ok", "pink") and isinstance(v.target, int) and not v.winner.has("online") \
+                else None                      # (a case only online has no local record for the table)
         if cid is None:
             miss["%s %s %s" % (vol, rep, page)] += 1
             last = (None, pos)
