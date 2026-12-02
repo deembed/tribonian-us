@@ -826,8 +826,8 @@ def source_sentences(data, index):
         for k in el.kids:
             if isinstance(k, str):
                 bits.append(k)
-            elif k.tag == "page-number":
-                st["page"] = k.attrs.get("label") or st["page"]
+            elif k.tag == "page-number" or (k.tag == "span" and "star-pagination" in k.attrs.get("class", "")):
+                st["page"] = k.attrs.get("label") or k.text().strip().lstrip("*") or st["page"]
                 bits.append(" \x04%s\x05 " % st["page"])
             elif k.tag != "footnotemark":
                 bits.append(flat(k, st))
