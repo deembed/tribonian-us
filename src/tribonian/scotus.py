@@ -1027,7 +1027,8 @@ def resolve_docket(con, before, after):
 # "etc." after it: several dockets tried together ("Crim. No. 8617-FEL-84 etc. (Aug. 6, 2012)")
 ONLY_DOCKET_RE = re.compile(r"\bNo\.\s?((?:\d:)?\d{2}[-–][\w-]*\d|[A-Z]\d{4,8}|\d{3,6}(?:[-–][A-Z0-9]{1,6}){1,3})"
                             r"(?=(?:,?\s+etc\.)?,?\s*\()")
-COURT_LEAD_RE = re.compile(r"^\s*\(((?:[A-Z0-9][\w.'&]*\.?\s?){1,6}?)(?=\s+[a-z]|\s*\d{4}\)|\s*(?:Jan|Feb|Mar|Apr|May|June?|July?|Aug|Sept?|Oct|Nov|Dec)\b)")
+COURT_LEAD_RE = re.compile(r"^\s*\(((?:[A-Z0-9][\w.'&]*\.?\s?){1,6}?)(?=\s+[a-z]|\s*\d{4}\)|\s*\)|\s*(?:Jan|Feb|Mar|Apr|May|June?|July?|Aug|Sept?|Oct|Nov|Dec)\b)")
+# (the court alone is enough: "Capen v. Campbell, No. 24-1061 (1st Cir.)")
 
 
 def docket_only(con, number, after, scotus_dir):
@@ -1097,6 +1098,17 @@ def written_name(before):
     words = [[w for w in re.findall(r"[a-z]{3,}", t.lower()) if w not in NAME_STOP] for t in sides]
     words = [ws for ws in words if ws]
     return words or None
+
+
+GOV_RE = re.compile(r"(?:the\s+)?(?:united\s+states(?:\s+of\s+america)?|u\.\s?s\.|state|people|commonwealth)", re.I)
+GOV_WORDS = ["united", "state", "people", "commonwealth"]
+
+
+def written_gov(before):
+    """Is the first party written right before a cite the government ("State v. Chandler, ", "United States v. Morgan,
+    ")? Its words are left out of the name (NAME_STOP), but it is still a party: it says which side the other is on."""
+    m = NAMED_CITE_RE.search(_ascii(" ".join(before.split()))[-260:])
+    return bool(m and m.group(1) and GOV_RE.fullmatch(first_party(m.group(1)).strip()))
 
 
 ACRO_SKIP = {"of", "the", "and", "for", "on", "in", "to"}
@@ -1233,12 +1245,12 @@ def _written(before, after, rep, con):
     if words is None and not re.search(r"(?:\b[a-z]{2,}|\))[.;]\s+[A-Z(]|;\s", tail):   # a name further back, with a docket number or blank
         words, every = ([name_words(before)] if name_words(before) else None), True   # reporter cites between, in the
                                                                                       # same sentence: every word must fit
-    return words, year, courts, pin.group(1) if pin else "", every
+    return words, year, courts, pin.group(1) if pin else "", every, written_gov(before)
 
 
 def _evidence(con, c, vol, rep, page, written):
     """The lines every candidate gets, from what the text says about the cite."""
-    words, year, courts, pin, every = written
+    words, year, courts, pin, every, gov = written
     if not isinstance(c.target, int):
         return
     name, names, _, filed, court = _info(con, c.target)
@@ -1246,6 +1258,8 @@ def _evidence(con, c, vol, rep, page, written):
         fit = [party_has(w, names) for w in words[0]] if every else [any(party_has(w, names) for w in side) for side in words]
         if all(fit) and not every and len(words) == 2 and not _oriented(con, c.target, words):
             c.add("name_one")                    # both found, but not one on each side ("Jackson v. Jackson")
+        elif all(fit) and not every and len(words) == 1 and gov and not _oriented(con, c.target, [GOV_WORDS, words[0]]):
+            c.add("name_one")                    # "State v. Chandler": Chandler v. Spear has no government party
         elif all(fit):
             c.add("name_both" if len(words) > 1 and not every else "name_all")
         elif any(fit):
@@ -1270,7 +1284,7 @@ def _evidence(con, c, vol, rep, page, written):
         if span and day and not (span[0] <= day <= span[1]):
             c.add("volume_off", day, vol, rep, span[0], span[1])
     own = _own(con, c.target, rep)
-    if own and (vol, page) not in own and not c.has("exact"):
+    if own and (vol, page) not in own and not c.has("exact") and not c.has("no_at"):
         near = [(v, p) for v, p in own if _edits("%s %s" % (vol, page), "%s %s" % (v, p)) <= 1]
         same = [(v, p) for v, p in own if p == page]
         if same and filed.isdigit() and int(filed) < 1880:   # "7 Va. 44" is CourtListener's "3 Va. 44" (3 Call)
@@ -1279,7 +1293,7 @@ def _evidence(con, c, vol, rep, page, written):
             c.add("keystroke", "%s %s %s" % (near[0][0], rep, near[0][1]))
         elif not c.has("parallel"):
             c.add("elsewhere", "; ".join("%s %s %s" % (v, rep, p) for v, p in own))
-    if pin and own and not c.has("parallel"):        # a parallel series' pages are not this reporter's
+    if pin and own and not c.has("parallel") and not c.has("no_at"):        # a parallel series' pages are not this reporter's
         at = [p for v, p in own if v == vol and p.isdigit()]
         if at:
             _pin_line(con, c, vol, rep, pin, page if (vol, page) in own else None)
@@ -1376,8 +1390,10 @@ def _typo(rep):
     return fix
 
 
-def score_full(con, vol, reps, page, before, after, found=None):
-    """A full case cite ("494 U.S. 872") -> citescore.Verdict. reps: the reporter as written and its spellings."""
+def score_full(con, vol, reps, page, before, after, found=None, in_doc=None):
+    """A full case cite ("494 U.S. 872") -> citescore.Verdict. reps: the reporter as written and its spellings.
+    in_doc: (cluster id, first page) of the case this document cited in full in this volume, for a page written
+    without "at" ("554 U.S. 634" after Heller, 554 U.S. 570)."""
     from tribonian import citescore
     rep = next((r for r in reps if con.execute("SELECT 1 FROM cites WHERE volume=? AND reporter=? AND page=?", (vol, r, page)).fetchone()), reps[0])
     written = _written(before, after, rep, con)
@@ -1389,6 +1405,11 @@ def score_full(con, vol, reps, page, before, after, found=None):
             other = con.execute("SELECT volume, reporter, page FROM cites WHERE cluster_id=? AND page=? AND reporter != ?",
                                 (r[0], page, rep)).fetchone()
             _cand(con, cands, r[0]).add("parallel", " ".join(other) if other else page)
+    if not cands and in_doc and isinstance(in_doc[0], int) and str(in_doc[1]).isdigit() and page.isdigit() \
+            and int(in_doc[1]) < int(page) and in_doc[0] != found:      # inside the case cited in full: a missing "at"
+        c = _cand(con, cands, in_doc[0]).add("in_doc").add("no_at", "%s %s %s" % (vol, rep, in_doc[1]))
+        c.fix = "%s %s at %s" % (vol, rep, page)
+        _pin_line(con, c, vol, rep, page, in_doc[1])
     if isinstance(found, int):
         _cand(con, cands, found).add("earlier")
     elif found:                                  # a RECAP docket found for it earlier: ("docket", id)

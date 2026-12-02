@@ -847,7 +847,8 @@ def resolve_case_cite(con, c, before, after, doc):
     if doc.own_id and any("%s %s %s" % (vol, r, page) in own for r in c.reps):   # the case citing itself
         doc.cite(doc.own_id, "", before, (vol, rep, page))
         return {"ok": "1"}
-    v = scotus.score_full(con, vol, list(c.reps), page, before, after, scotus.found_again(vol, rep, page))
+    v = scotus.score_full(con, vol, list(c.reps), page, before, after, scotus.found_again(vol, rep, page),
+                          doc.in_volume(vol, rep))
     cid = v.target if v.status == "ok" else None
     if cid:
         scotus.FOUND[(vol, rep, page)] = cid

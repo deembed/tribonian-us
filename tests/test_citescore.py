@@ -31,13 +31,16 @@ CLUSTERS = [  # id, name, short, full, citations, docket, filed, court
     (17, "State v. . Manuel", "", "", 0, 17, "1838-12-05", "nc"),       # 20 N.C. in two page numberings
     (18, "State v. Manuel", "", "", 0, 18, "1838-12-15", "nc"),
     (19, "Dodson v. Mock", "", "", 0, 19, "1838-12-15", "nc"),
+    (20, "State v. Chandler", "", "", 0, 20, "1850-05-15", "la"),        # CourtListener: "5 La. 489"
+    (21, "Chandler v. Spear", "", "", 0, 21, "1850-06-01", "la"),
+    (22, "District of Columbia v. Heller", "", "", 9000, 22, "2008-06-26", "scotus"),
 ]
 CITES = [(1, "562", "U.S.", "1060"), (2, "562", "U.S.", "1060"), (3, "369", "F. Supp. 2d", "54"),
          (4, "354", "F.3d", "1110"), (5, "354", "F.3d", "1110"), (6, "5", "Va.", "482"), (6, "1", "Call", "555"),
          (7, "3", "Va.", "44"), (8, "3", "Va.", "39"), (9, "69", "U.S.", "366"), (10, "69", "U.S.", "369"),
          (11, "538", "U.S.", "11"), (12, "538", "U.S.", "63"), (13, "140", "S. Ct.", "2103"), (14, "140", "S. Ct.", "1101"),
          (15, "975", "F.3d", "488"), (16, "562", "U.S.", "1095"), (17, "20", "N.C.", "144"), (18, "20", "N.C.", "20"),
-         (19, "20", "N.C.", "146")]
+         (19, "20", "N.C.", "146"), (20, "5", "La.", "489"), (22, "554", "U.S.", "570")]
 
 
 def db():
@@ -50,7 +53,7 @@ def db():
     con.executemany("INSERT INTO dockets VALUES(?,?,?,?,?)", [(r[5], r[7], "", r[1], r[6]) for r in CLUSTERS])
     con.executemany("INSERT INTO cites VALUES(?,?,?,?)", CITES)
     con.executemany("INSERT INTO courts VALUES(?,?)", [("med", "D. Me."), ("ca9", "9th Cir."), ("ca5", "5th Cir."),
-                                                       ("va", "Va."), ("nc", "N.C."), ("scotus", "SCOTUS")])
+                                                       ("va", "Va."), ("nc", "N.C."), ("la", "La."), ("scotus", "SCOTUS")])
     return con
 
 
@@ -156,6 +159,23 @@ class Jouppi(unittest.TestCase):
         finally:
             citemarks.AUDIT = True
         self.assertIn("Cites not resolved", citemarks.section_tex(lambda t: t))
+
+    def test_government_party(self):             # "State v. Chandler": a government party says which side Chandler is on
+        v = self.full("5", "La. Ann.", "489", "concealed weapons. State v. Chandler, ", ", 490 (1850).")
+        self.assertEqual((v.status, v.target), ("ok", 20))
+
+    def test_missing_at(self):                   # "554 U.S. 634" after Heller, 554 U.S. 570: a page of Heller
+        v = S.score_full(self.con, "554", ["U.S."], "634", "worth insisting upon.” ", ". The Court", in_doc=(22, "570"))
+        self.assertEqual((v.status, v.target), ("pink", 22))
+        self.assertIn("likely typo for 554 U.S. at 634", v.why)
+
+    def test_regnal_statutes(self):              # "19 Hen. 7, c. 4" is a statute, not a case
+        from tribonian import citefind
+        self.assertEqual(citefind.find("crossbows. 19 Hen. 7, c. 4 (1504); Statute of Northampton, 2 Edw. 3, c. 3.",
+                                       "patterns"), [])
+
+    def test_docket_court_only(self):            # "(1st Cir.)" names the court; no date needed to look it up
+        self.assertEqual(S.COURT_LEAD_RE.match(" (1st Cir.). One decorated").group(1).strip(), "1st Cir.")
 
     def test_abbreviated_name(self):             # "Servs." finds no "Services"; June Medical's own orders do not compete
         v = self.full("591", "U.S.", "299", "weighed.’” June Med. Servs. v. Russo, ", ", 348 (2020) (Roberts, C.J.)")
