@@ -43,7 +43,7 @@ POINTS = {
     "volume_off":  (-3, "filed %s: outside the dates of %s %s's cases (%s to %s)"),
     "pin_in":      (1, "the pin page %s is inside it"),
     "pin_out":     (-3, "%s"),
-    "no_at":       (0, "written as a first page, it is a page of the case cited in full at %s"),
+    "no_at":       (0, "written as a first page, it is a page of the case at %s"),
     "pin_unchecked": (0, "another copy of it in %s %s starts at page %s (a second page numbering, or a duplicate): the pin "
                          "page %s is not checked past its first page"),
     "elsewhere":   (-3, "its own cite in this reporter is %s"),

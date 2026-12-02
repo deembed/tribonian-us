@@ -1136,10 +1136,17 @@ def _acronyms(names):
 
 def party_has(word, names):
     """Is a word of a written party name in the case's names: spelled out, as an initialism ('irs'), or, for a word of
-    five letters or more, near enough to be a scanning error ('bichman' for Eichman, 'zawillo' for Zavilla)?"""
+    five letters or more, near enough to be a scanning error ('bichman' for Eichman, 'zawillo' for Zavilla)? The
+    caption may be the abbreviated one: 'national' fits CourtListener's "Nat'l", 'association' its "Ass'n"."""
+    short = ()
+    if "'" in names or "’" in names or "." in names:   # the caption's own abbreviations: "nat'l", "ass'n", "corp."
+        short = [a + b for a, b in re.findall(r"\b([a-z]+)['’]([a-z]+)\b", names)] + re.findall(r"\b([a-z]{3,5})\.", names)
+        names = names.replace("'", "").replace("’", "")
     if word in names or (2 <= len(word) <= 6 and word in _acronyms(names)):
         return True
     if 2 <= len(word) <= 5 and any(_abbrev(word, t) for t in re.findall(r"[a-z]{4,}", names)):
+        return True
+    if len(word) >= 5 and any(_abbrev(t, word) for t in short):
         return True
     if 3 <= len(word) <= 6:                      # a caption cut short ("Serrano v. U.S. Customs and Border" for CBP):
         toks = [t for t in re.findall(r"[a-z]+", names) if t not in ACRO_SKIP]   # its last words' initials, one short
@@ -1284,11 +1291,17 @@ def _evidence(con, c, vol, rep, page, written):
         if span and day and not (span[0] <= day <= span[1]):
             c.add("volume_off", day, vol, rep, span[0], span[1])
     own = _own(con, c.target, rep)
-    if own and (vol, page) not in own and not c.has("exact") and not c.has("no_at"):
+    if own and (vol, page) not in own and not c.has("exact") and not c.has("no_at") \
+            and "WL" not in rep and "LEXIS" not in rep:     # (a Westlaw or LEXIS number is no page: a case has several)
         near = [(v, p) for v, p in own if _edits("%s %s" % (vol, page), "%s %s" % (v, p)) <= 1]
         same = [(v, p) for v, p in own if p == page]
+        inside = [p for v, p in own if v == vol and p.isdigit() and page.isdigit() and int(p) < int(page)
+                  and not pin_outside(con, c.target, vol, rep, page, start=p)]
         if same and filed.isdigit() and int(filed) < 1880:   # "7 Va. 44" is CourtListener's "3 Va. 44" (3 Call)
             c.add("parallel", "%s %s %s" % (same[0][0], rep, page))
+        elif inside:                             # "554 U.S. 634": a page of Heller (554 U.S. 570), written without "at"
+            c.add("no_at", "%s %s %s" % (vol, rep, inside[0]))
+            c.fix = "%s %s at %s" % (vol, rep, page)
         elif near:
             c.add("keystroke", "%s %s %s" % (near[0][0], rep, near[0][1]))
         elif not c.has("parallel"):

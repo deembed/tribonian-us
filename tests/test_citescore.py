@@ -104,6 +104,14 @@ class Jouppi(unittest.TestCase):
     def setUp(self):
         fresh()
         self.con = db()
+        import tempfile
+        from unittest import mock
+        from tribonian import case2md
+        tmp = tempfile.TemporaryDirectory()             # no online lookups cached in the real work folder
+        self.addCleanup(tmp.cleanup)
+        p = mock.patch.object(case2md, "CASES", Path(tmp.name))
+        p.start()
+        self.addCleanup(p.stop)
 
     def full(self, vol, rep, page, before, after=""):
         return S.score_full(self.con, vol, [rep], page, before, after)
@@ -168,6 +176,9 @@ class Jouppi(unittest.TestCase):
         v = S.score_full(self.con, "554", ["U.S."], "634", "worth insisting upon.” ", ". The Court", in_doc=(22, "570"))
         self.assertEqual((v.status, v.target), ("pink", 22))
         self.assertIn("likely typo for 554 U.S. at 634", v.why)
+        fresh()                                  # found another way (here: earlier in the build), the same
+        v = S.score_full(self.con, "554", ["U.S."], "634", "worth insisting upon.” ", ". The Court", found=22)
+        self.assertEqual((v.status, v.target), ("pink", 22))
 
     def test_regnal_statutes(self):              # "19 Hen. 7, c. 4" is a statute, not a case
         from tribonian import citefind
@@ -255,6 +266,9 @@ class Links(unittest.TestCase):
         self.assertTrue(S.party_has("ntpsa", "noem v. national tps alliance"))
         self.assertTrue(S.party_has("cbp", "gerardo serrano v. u.s. customs and border"))
         self.assertFalse(S.party_has("dale", "phillips v. pembroke real estate, inc."))
+        self.assertTrue(S.party_has("national", "nat'l ass'n for gun rights v. lamont"))   # the caption abbreviated
+        self.assertTrue(S.party_has("assn", "nat'l ass'n for gun rights v. lamont"))
+        self.assertFalse(S.party_has("county", "smith v. jones co."))
 
 
 if __name__ == "__main__":
