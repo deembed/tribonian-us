@@ -3072,11 +3072,15 @@ def recap_fetch(args):
                 mark = "*"
         print("  %s %-6s %s %3s pp  %s" % (mark, doc_key(r) if r.get("document_number") is not None else "-", r.get("entry_date_filed") or "          ",
                                            r.get("page_count") or "?", listing_text(r)[:90]))
-    print("  (* text saved, - not in RECAP, ! no text; others not selected: --docs N,N or --all)")
+    if data["documents"]:
+        print("  (* text saved, - not in RECAP, ! no text; others not selected: --docs N,N or --all)")
+    else:
+        print("  RECAP holds no documents for this docket yet (none bought from PACER): nothing to build")
     print("saved %s" % out.relative_to(ROOT))
     from tribonian import dockets
     dockets.index(quiet=True)                   # the GUI's View Dockets reads it
-    print("next:  tribonian case recap build %s" % out.relative_to(ROOT))
+    if any((r.get("plain_text") or "").strip() for r in data["documents"]):
+        print("next:  tribonian case recap build %s" % out.relative_to(ROOT))
 
 
 # ---------------------------------------------------------------- layout text -> blocks
