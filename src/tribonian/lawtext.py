@@ -349,6 +349,9 @@ def state(key, fmt="tex"):
     else:
         sub = vals.get("sub")
         hits = [x for x in secs if _same(_num(x), sec)]
+        if not hits and "." in sec.rpartition("-")[2]:   # Virginia's "18.2-287.4:1", written "18.2-287.4.1"
+            alt = sec[::-1].replace(".", ":", 1)[::-1]
+            hits = [x for x in secs if _same(_num(x), alt)]
         if len(hits) > 1 and sub:                          # sections repeat across sub-codes in one file: by identifier
             hits = [x for x in hits if ("/%s" % sub.lower()) in x.get("identifier", "").lower()] or hits
         hit = hits[0] if hits else None

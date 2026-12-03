@@ -70,13 +70,15 @@ def data(con, cdata, index, minimum, cid):
                 "LEFT JOIN dockets d ON d.id = cl.docket_id LEFT JOIN courts ct ON ct.id = d.court_id "
                 "WHERE m.id IN (%s)" % ",".join("?" * len(chunk)), chunk):
             info[row[0]] = row[1:]
-    lineage = {}
+    lineage, paraphrases = {}, {}
     f = c.ROOT / "cases" / "citedby" / str(cid) / "results.json"
     if f.exists():
         try:
             for x in json.loads(f.read_text(encoding="utf-8")).get("sentences_credited") or []:
                 if x.get("lineage"):
                     lineage[_compact(x["text"])] = x["lineage"]
+                if x.get("paraphrases"):
+                    paraphrases[_compact(x["text"])] = x["paraphrases"]
         except ValueError:
             pass
     entries = []
@@ -101,6 +103,7 @@ def data(con, cdata, index, minimum, cid):
             "courts": Counter(w[3] for w in who if w[3]).most_common(4),
             "how": [(t, m, example.get(t, "")) for t, m in wordings.most_common(3)],
             "lineage": sorted(lineage.get(comp) or [], key=lambda x: x.get("date") or ""),
+            "paraphrases": paraphrases.get(comp) or [],
         })
     return {"entries": entries, "lineage_run": f.exists()}
 
@@ -139,6 +142,10 @@ def section_tex(qd, bulk=""):
             chain = " \\(\\rightarrow\\) ".join("%s, %s %s {\\footnotesize(%d words)}" % (
                 E(x.get("case") or ""), E(x.get("court") or ""), E((x.get("date") or "")[:4]), x.get("words") or 0) for x in e["lineage"])
             items.append("\\textit{Wording from:} %s \\(\\rightarrow\\) this case" % chain)
+        for x in e["paraphrases"]:
+            items.append("\\textit{Restates in its own words:} %s, %s %s {\\footnotesize(%s)}" % (
+                E(x.get("case") or ""), E(x.get("court") or ""), E((x.get("date") or "")[:4]),
+                E("shares only \u201c%s\u201d" % x["run"]) if x.get("words") else "no 3 words in common"))
         out.append("{\\leftskip=1.2em\\footnotesize\\noindent " + "\\par\\noindent ".join(items) + "\\par}\\vspace{5pt}")
     return "\n".join(out) + "\n"
 
@@ -165,5 +172,9 @@ def section_md(qd):
         if e["lineage"]:
             L.append("- **Wording from:** " + " → ".join("%s, %s %s (%d words)" % (
                 E(x.get("case") or ""), x.get("court") or "", (x.get("date") or "")[:4], x.get("words") or 0) for x in e["lineage"]) + " → this case")
+        for x in e["paraphrases"]:
+            L.append("- **Restates in its own words:** %s, %s %s (%s)" % (
+                E(x.get("case") or ""), x.get("court") or "", (x.get("date") or "")[:4],
+                "shares only “%s”" % E(x["run"]) if x.get("words") else "no 3 words in common"))
         L.append("")
     return L

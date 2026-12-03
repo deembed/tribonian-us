@@ -33,7 +33,7 @@ Lines starting with # are ignored.
 Runs in the work folder (tribonian build changes to it). Pure Python, so the same on Linux, macOS
 and Windows; the only outside tool is pdflatex.
 """
-import argparse, os, re, shlex, shutil, subprocess, sys, tempfile
+import argparse, json, os, re, shlex, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -109,8 +109,22 @@ def build_usc(job, xml, sel):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def recap_has_text(json_path):
+    """Whether a fetched RECAP file holds any document text (case2md.recap_build's own test)."""
+    try:
+        docs = json.loads(Path(json_path).read_text(encoding="utf-8")).get("documents") or []
+    except (OSError, ValueError):
+        return True                                # unreadable: let the build say what is wrong
+    return any((r.get("plain_text") or "").strip() for r in docs)
+
+
 def build_case(job, kind, json_path):
     """One case (tribonian case build) or RECAP docket (tribonian case recap build)."""
+    if kind == "recap" and not recap_has_text(json_path):  # a stamp stands in for the PDF until a fetch changes the file
+        Path("state/stamps").mkdir(parents=True, exist_ok=True)
+        stamp = "state/stamps/%s.skip" % re.sub(r"[^A-Za-z0-9._-]", "_", job)
+        Path(stamp).touch()
+        return "skip", stamp, "skip %s   (RECAP holds no document text for this docket yet)" % json_path
     args = ["case"] + (["recap"] if kind == "recap" else []) + ["build", json_path, "--style", STYLE, "--font", FONT]
     rc, out = tribonian(*args, *(["--no-pdf"] if MD_ONLY else []))
     if rc != 0:

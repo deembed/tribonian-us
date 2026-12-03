@@ -18,6 +18,7 @@ POINTS = {
     # where a candidate came from
     "exact":       (5, "the citation is its own: %s"),
     "linked":      (5, "CourtListener links the cite to it"),
+    "online":      (5, "the citation is its own on CourtListener online, not in the local data: %s"),
     "keystroke":   (2, "a citation one keystroke away is its own: %s"),
     "parallel":    (2, "before 1880, in a series numbered two ways: %s"),
     "earlier":     (5, "the same cite was found earlier in this build"),
@@ -42,6 +43,7 @@ POINTS = {
     "volume_off":  (-3, "filed %s: outside the dates of %s %s's cases (%s to %s)"),
     "pin_in":      (1, "the pin page %s is inside it"),
     "pin_out":     (-3, "%s"),
+    "no_at":       (0, "written as a first page, it is a page of the case at %s"),
     "pin_unchecked": (0, "another copy of it in %s %s starts at page %s (a second page numbering, or a duplicate): the pin "
                          "page %s is not checked past its first page"),
     "elsewhere":   (-3, "its own cite in this reporter is %s"),
@@ -62,6 +64,7 @@ class Cand:
     """One case (or law) a cite could be: target (cluster id, ("docket", id), or a law key), its name, and its lines."""
     def __init__(self, target, name="", cites=0):
         self.target, self.name, self.cites, self.lines, self.keys = target, name or "", cites or 0, [], set()
+        self.fix = ""                            # the right cite, when it is known ("554 U.S. at 634")
 
     def add(self, key, *args):
         if key in self.keys and key not in ("merged",):
@@ -136,6 +139,8 @@ def decide(cands, typo_cite=None):
         return Verdict("red", best.target, "%s: %s" % (best.name, best.line("pin_out")), cs)
     if best.has("elsewhere"):                    # the case is settled; the citation is not its own
         return Verdict("red", best.target, "%s: %s" % (best.name, best.line("elsewhere")), cs)
+    if best.has("no_at"):                        # the case is settled; the cite lacks its "at"
+        return Verdict("pink", best.target, "likely typo for %s: %s" % (best.fix, best.line("no_at")), cs)
     fix = typo_cite(best) if typo_cite else ""
     if fix:
         return Verdict("pink", best.target, "likely typo for %s: the case named, %s, is there" % (fix, best.name), cs)

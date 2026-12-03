@@ -48,6 +48,7 @@ SIG_LINES = 8          # a signature block longer than this, or crossing a page,
 PDFLATEX_TIMEOUT = int(os.environ.get("PDFLATEX_TIMEOUT") or 1800)   # seconds per pass; a TeX loop must not hang a build worker
 
 
+SKIPPED = object()      # call(max_wait=...): the request was not made, the limits would have meant a longer wait
 USED = 0               # API requests made by this process (reported at exit)
 
 
@@ -60,7 +61,7 @@ def _report_usage():
 atexit.register(_report_usage)
 
 
-def throttle(url=""):
+def throttle(url="", max_wait=None):
     """Wait until one more request fits in every window; if the DAY is used up,
     stop cleanly instead (everything is cached, so rerunning the same command
     later picks up where this stopped). Request times persist in cases/_api_log.json
@@ -87,8 +88,10 @@ def throttle(url=""):
             with open(CASES / "_api_history.tsv", "a", encoding="utf-8") as h:
                 h.write("%s\t%s\t%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)), cmd,
                                            urllib.parse.urlparse(url).path.replace("/api/rest/v4", "")))
-            return
+            return True
         wait, win = max(waits)
+        if max_wait is not None and wait > max_wait:
+            return False                         # the caller can do without this request: skip it, don't sleep
         if win == WINDOWS[-1]:
             sys.exit("Daily API limit reached (%d requests in 24 h). Rerun the same command after %s; "
                      "it resumes from the cache." % (LIMITS[-1], time.strftime("%a %H:%M", time.localtime(now + wait))))
@@ -118,12 +121,13 @@ def token():
     return t
 
 
-def call(url, tok, data=None, soft=False):
+def call(url, tok, data=None, soft=False, max_wait=None):
     """GET url (or POST when data is a dict); return parsed JSON.
     Paces itself, waits and retries when rate-limited. soft=True: a 404 returns None;
     soft=(403, 404): any of those codes does.
     Offline data mode (tribonian --mode offline, data_mode, the GUI's selector): no request is made; a soft call
-    returns None (the caller goes on with what is local), any other stops the command with the reason."""
+    returns None (the caller goes on with what is local), any other stops the command with the reason.
+    max_wait: seconds this request may wait for the rate limits; past that it is not made and call returns SKIPPED."""
     global OFFLINE_NOTED
     if not tconfig.online():
         if soft:
@@ -135,7 +139,8 @@ def call(url, tok, data=None, soft=False):
                  "(or lite / api), or pick another mode in the GUI's top bar." % urllib.parse.urlparse(url).path)
     body = urllib.parse.urlencode(data).encode() if data else None
     for attempt in range(5):
-        throttle(url)
+        if throttle(url, max_wait) is False:
+            return SKIPPED
         if PAUSE:
             time.sleep(PAUSE)
         req = urllib.request.Request(url, data=body, headers={
@@ -847,7 +852,8 @@ def resolve_case_cite(con, c, before, after, doc):
     if doc.own_id and any("%s %s %s" % (vol, r, page) in own for r in c.reps):   # the case citing itself
         doc.cite(doc.own_id, "", before, (vol, rep, page))
         return {"ok": "1"}
-    v = scotus.score_full(con, vol, list(c.reps), page, before, after, scotus.found_again(vol, rep, page))
+    v = scotus.score_full(con, vol, list(c.reps), page, before, after, scotus.found_again(vol, rep, page),
+                          doc.in_volume(vol, rep))
     cid = v.target if v.status == "ok" else None
     if cid:
         scotus.FOUND[(vol, rep, page)] = cid
@@ -1907,7 +1913,7 @@ def editorial_tex(meta):
         paras = [esc(p, "tex") for p in paras if p]
         if paras:
             parts.append("\\textbf{%s.} {\\footnotesize\\itshape (editorial, not part of the opinion)}\\par\\vspace{2pt}%s"
-                         % (title, "\\par\\vspace{2pt}".join(paras)))
+                         % (title, "\\par\\vspace{2pt}\n".join(paras)))    # a line each: TeX reads at most 200,000 characters a line (Kendall's 1838 summary is 215,000)
     if not parts:
         return ""
     return ("\\pdfbookmark[1]{Reporter's summary and syllabus}{editorial}\n"
@@ -2448,6 +2454,18 @@ def legend_tex(body):
             "\\parsep=0pt\\topsep=0pt\\renewcommand\\makelabel[1]{#1\\hfil}}\n%s\\end{list}}\\par\n" % lines)
 
 
+def ops_text(o):
+    """A document's text, its parts' blocks in order (for looking its cites up before it is marked)."""
+    out = []
+    def walk(part):
+        out.extend(el.text() for _, el in part.blocks if el is not None)
+        for c in part.children:
+            walk(c)
+    if o.get("tree") is not None:
+        walk(o["tree"])
+    return "\n".join(out)
+
+
 def render_tex(meta, ops, fontpkg, style):
     from tribonian.render import PREAMBLE, RULES
     toc = meta.get("toc", True)              # contents page: cases, dockets, scotus.py (US Code has its own render_tex)
@@ -2476,6 +2494,12 @@ def render_tex(meta, ops, fontpkg, style):
     stage = None                             # scotus.py: documents grouped under top-level outline entries
     base = 1 if meta.get("stages") else 0    # outline level of a document: under its stage, else at the top
     from tribonian import citefind
+    if citemarks.CITE_MARKS and shared_db() is not None:   # cites the local data lacks: CourtListener, one request
+        from tribonian import scotus
+        asked = scotus.prefetch_online(shared_db(), "\n".join(ops_text(o) for o in ops))
+        if asked:
+            print("looked up %d cite%s not in the local data on CourtListener" % (asked, "" if asked == 1 else "s"),
+                  file=sys.stderr)
     for n, o in enumerate(ops):
         citefind.DOC.reset(meta.get("cites") or (), meta.get("cluster"))   # Id./supra never reach back past it
         ctx = o["ctx"]
@@ -2865,7 +2889,7 @@ def run_pdflatex(tex_path, out_dir):
         if r.returncode or not pdf.exists():
             shutil.copy(Path(work) / (stem + ".log"), tex_path.with_suffix(".log"))
             print("FAIL pdflatex (see build/%s.log)\n%s" % (stem, "\n".join(
-                l for l in r.stdout.splitlines() if l.startswith("!"))[:600]))
+                l[l.index("!"):] for l in r.stdout.splitlines() if re.match(r"(\[\d+\]\s*)*!", l))[:600]))   # "[41]! Unable to read an entire line"
             return None
         shutil.copy(pdf, out_dir / pdf.name)
         return out_dir / pdf.name
@@ -3048,11 +3072,15 @@ def recap_fetch(args):
                 mark = "*"
         print("  %s %-6s %s %3s pp  %s" % (mark, doc_key(r) if r.get("document_number") is not None else "-", r.get("entry_date_filed") or "          ",
                                            r.get("page_count") or "?", listing_text(r)[:90]))
-    print("  (* text saved, - not in RECAP, ! no text; others not selected: --docs N,N or --all)")
+    if data["documents"]:
+        print("  (* text saved, - not in RECAP, ! no text; others not selected: --docs N,N or --all)")
+    else:
+        print("  RECAP holds no documents for this docket yet (none bought from PACER): nothing to build")
     print("saved %s" % out.relative_to(ROOT))
     from tribonian import dockets
     dockets.index(quiet=True)                   # the GUI's View Dockets reads it
-    print("next:  tribonian case recap build %s" % out.relative_to(ROOT))
+    if any((r.get("plain_text") or "").strip() for r in data["documents"]):
+        print("next:  tribonian case recap build %s" % out.relative_to(ROOT))
 
 
 # ---------------------------------------------------------------- layout text -> blocks

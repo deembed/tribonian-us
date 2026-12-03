@@ -91,5 +91,24 @@ class Text(unittest.TestCase):
         self.assertIn("PROVIDER MATCHING", got[0])
 
 
+
+class NewYorkSections(unittest.TestCase):
+    """The Senate API's section openings: "§ 11-a. Acquisition." and the Penal Law's "§ 265.02 Criminal possession
+    ...", no period after a decimal number (it left Penal Law with 2 sections, the rest in article notes)."""
+
+    def test_opening(self):
+        import re
+        from tribonian.uslm.transforms import nysenate
+        toml = (Path(__file__).resolve().parents[1] / "src/tribonian/data/formulas/NY.toml").read_text(encoding="utf-8")
+        match = re.search(r"^\[NY\.laws\.sections\]\s*(?:#.*\n)*match\s*=\s*'(.*)'", toml, re.M).group(1)
+        for text, title, num in [("§ 265.02 Criminal possession of a weapon in the third degree.\n  A person is",
+                                  "Criminal possession of a weapon in the third degree", "265.02"),
+                                 ("§ 11-a. Acquisition. Text", "Acquisition", "11-a"),
+                                 ("§ 1412. Penalty, interest and special proceedings\n  1. Any person", "", "1412")]:
+            p = nysenate.section_html({"text": text, "title": title})[0]
+            bold = re.search(r"<b>(.*?)</b>", p).group(1)
+            self.assertEqual(re.match(match, bold).group("num"), num)
+
+
 if __name__ == "__main__":
     unittest.main()

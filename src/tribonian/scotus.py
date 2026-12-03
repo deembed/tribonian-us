@@ -29,7 +29,7 @@ PDF for the tablet plus Obsidian notes, and the authorities the parties fight ov
 
 No language model anywhere: regular expressions, text layout, set arithmetic.
 """
-import argparse, json, re, sqlite3, subprocess, sys, urllib.parse
+import argparse, json, re, sqlite3, subprocess, sys, time, urllib.parse
 from difflib import SequenceMatcher
 from collections import Counter, OrderedDict
 from datetime import date, datetime
@@ -1027,7 +1027,8 @@ def resolve_docket(con, before, after):
 # "etc." after it: several dockets tried together ("Crim. No. 8617-FEL-84 etc. (Aug. 6, 2012)")
 ONLY_DOCKET_RE = re.compile(r"\bNo\.\s?((?:\d:)?\d{2}[-–][\w-]*\d|[A-Z]\d{4,8}|\d{3,6}(?:[-–][A-Z0-9]{1,6}){1,3})"
                             r"(?=(?:,?\s+etc\.)?,?\s*\()")
-COURT_LEAD_RE = re.compile(r"^\s*\(((?:[A-Z0-9][\w.'&]*\.?\s?){1,6}?)(?=\s+[a-z]|\s*\d{4}\)|\s*(?:Jan|Feb|Mar|Apr|May|June?|July?|Aug|Sept?|Oct|Nov|Dec)\b)")
+COURT_LEAD_RE = re.compile(r"^\s*\(((?:[A-Z0-9][\w.'&]*\.?\s?){1,6}?)(?=\s+[a-z]|\s*\d{4}\)|\s*\)|\s*(?:Jan|Feb|Mar|Apr|May|June?|July?|Aug|Sept?|Oct|Nov|Dec)\b)")
+# (the court alone is enough: "Capen v. Campbell, No. 24-1061 (1st Cir.)")
 
 
 def docket_only(con, number, after, scotus_dir):
@@ -1099,6 +1100,17 @@ def written_name(before):
     return words or None
 
 
+GOV_RE = re.compile(r"(?:the\s+)?(?:united\s+states(?:\s+of\s+america)?|u\.\s?s\.|state|people|commonwealth)", re.I)
+GOV_WORDS = ["united", "state", "people", "commonwealth"]
+
+
+def written_gov(before):
+    """Is the first party written right before a cite the government ("State v. Chandler, ", "United States v. Morgan,
+    ")? Its words are left out of the name (NAME_STOP), but it is still a party: it says which side the other is on."""
+    m = NAMED_CITE_RE.search(_ascii(" ".join(before.split()))[-260:])
+    return bool(m and m.group(1) and GOV_RE.fullmatch(first_party(m.group(1)).strip()))
+
+
 ACRO_SKIP = {"of", "the", "and", "for", "on", "in", "to"}
 _ACROS = {}
 
@@ -1124,10 +1136,17 @@ def _acronyms(names):
 
 def party_has(word, names):
     """Is a word of a written party name in the case's names: spelled out, as an initialism ('irs'), or, for a word of
-    five letters or more, near enough to be a scanning error ('bichman' for Eichman, 'zawillo' for Zavilla)?"""
+    five letters or more, near enough to be a scanning error ('bichman' for Eichman, 'zawillo' for Zavilla)? The
+    caption may be the abbreviated one: 'national' fits CourtListener's "Nat'l", 'association' its "Ass'n"."""
+    short = ()
+    if "'" in names or "’" in names or "." in names:   # the caption's own abbreviations: "nat'l", "ass'n", "corp."
+        short = [a + b for a, b in re.findall(r"\b([a-z]+)['’]([a-z]+)\b", names)] + re.findall(r"\b([a-z]{3,5})\.", names)
+        names = names.replace("'", "").replace("’", "")
     if word in names or (2 <= len(word) <= 6 and word in _acronyms(names)):
         return True
     if 2 <= len(word) <= 5 and any(_abbrev(word, t) for t in re.findall(r"[a-z]{4,}", names)):
+        return True
+    if len(word) >= 5 and any(_abbrev(t, word) for t in short):
         return True
     if 3 <= len(word) <= 6:                      # a caption cut short ("Serrano v. U.S. Customs and Border" for CBP):
         toks = [t for t in re.findall(r"[a-z]+", names) if t not in ACRO_SKIP]   # its last words' initials, one short
@@ -1233,12 +1252,12 @@ def _written(before, after, rep, con):
     if words is None and not re.search(r"(?:\b[a-z]{2,}|\))[.;]\s+[A-Z(]|;\s", tail):   # a name further back, with a docket number or blank
         words, every = ([name_words(before)] if name_words(before) else None), True   # reporter cites between, in the
                                                                                       # same sentence: every word must fit
-    return words, year, courts, pin.group(1) if pin else "", every
+    return words, year, courts, pin.group(1) if pin else "", every, written_gov(before)
 
 
 def _evidence(con, c, vol, rep, page, written):
     """The lines every candidate gets, from what the text says about the cite."""
-    words, year, courts, pin, every = written
+    words, year, courts, pin, every, gov = written
     if not isinstance(c.target, int):
         return
     name, names, _, filed, court = _info(con, c.target)
@@ -1246,6 +1265,8 @@ def _evidence(con, c, vol, rep, page, written):
         fit = [party_has(w, names) for w in words[0]] if every else [any(party_has(w, names) for w in side) for side in words]
         if all(fit) and not every and len(words) == 2 and not _oriented(con, c.target, words):
             c.add("name_one")                    # both found, but not one on each side ("Jackson v. Jackson")
+        elif all(fit) and not every and len(words) == 1 and gov and not _oriented(con, c.target, [GOV_WORDS, words[0]]):
+            c.add("name_one")                    # "State v. Chandler": Chandler v. Spear has no government party
         elif all(fit):
             c.add("name_both" if len(words) > 1 and not every else "name_all")
         elif any(fit):
@@ -1270,16 +1291,22 @@ def _evidence(con, c, vol, rep, page, written):
         if span and day and not (span[0] <= day <= span[1]):
             c.add("volume_off", day, vol, rep, span[0], span[1])
     own = _own(con, c.target, rep)
-    if own and (vol, page) not in own and not c.has("exact"):
+    if own and (vol, page) not in own and not c.has("exact") and not c.has("no_at") \
+            and "WL" not in rep and "LEXIS" not in rep:     # (a Westlaw or LEXIS number is no page: a case has several)
         near = [(v, p) for v, p in own if _edits("%s %s" % (vol, page), "%s %s" % (v, p)) <= 1]
         same = [(v, p) for v, p in own if p == page]
+        inside = [p for v, p in own if v == vol and p.isdigit() and page.isdigit() and int(p) < int(page)
+                  and not pin_outside(con, c.target, vol, rep, page, start=p)]
         if same and filed.isdigit() and int(filed) < 1880:   # "7 Va. 44" is CourtListener's "3 Va. 44" (3 Call)
             c.add("parallel", "%s %s %s" % (same[0][0], rep, page))
+        elif inside:                             # "554 U.S. 634": a page of Heller (554 U.S. 570), written without "at"
+            c.add("no_at", "%s %s %s" % (vol, rep, inside[0]))
+            c.fix = "%s %s at %s" % (vol, rep, page)
         elif near:
             c.add("keystroke", "%s %s %s" % (near[0][0], rep, near[0][1]))
         elif not c.has("parallel"):
             c.add("elsewhere", "; ".join("%s %s %s" % (v, rep, p) for v, p in own))
-    if pin and own and not c.has("parallel"):        # a parallel series' pages are not this reporter's
+    if pin and own and not c.has("parallel") and not c.has("no_at"):        # a parallel series' pages are not this reporter's
         at = [p for v, p in own if v == vol and p.isdigit()]
         if at:
             _pin_line(con, c, vol, rep, pin, page if (vol, page) in own else None)
@@ -1376,8 +1403,97 @@ def _typo(rep):
     return fix
 
 
-def score_full(con, vol, reps, page, before, after, found=None):
-    """A full case cite ("494 U.S. 872") -> citescore.Verdict. reps: the reporter as written and its spellings."""
+# ---------------------------------------------------------------- online: citations the local data lacks
+# The bulk data has gaps (Riley v. California, 573 U.S. 373, is not in it) and ends at the quarterly dump. A PDF's
+# cites with no case at their citation locally are looked up on CourtListener's citation-lookup API, all of them in
+# one request per build (up to 250), before the PDF is marked (prefetch_online). Results are kept in
+# cases/api/citations/: a citation found, for good; one not found, for 30 days. Offline mode, no token, or no API
+# requests left today, or the hour's used up (it would mean sleeping): nothing is asked, and what is cached still counts.
+ONLINE_TTL = 30 * 86400
+_ONLINE = {}                     # (volume, reporter, page) -> [cluster dict], [] when looked up and not found
+
+
+def _online_path(key):
+    from tribonian import case2md
+    return case2md.CASES / "api" / "citations" / ("%s.json" % re.sub(r"[^A-Za-z0-9]+", "_", " ".join(key)).strip("_"))
+
+
+def _online_cached(key):
+    """The cached lookup for a citation (a list, maybe empty), or None when there is none or it has expired."""
+    if key in _ONLINE:
+        return _ONLINE[key]
+    p = _online_path(key)
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not d.get("clusters") and time.time() - d.get("stamp", 0) > ONLINE_TTL:
+        return None
+    _ONLINE[key] = d.get("clusters") or []
+    return _ONLINE[key]
+
+
+def prefetch_online(con, text):
+    """Look up on CourtListener, in one request, every full cite in text that has no case at its citation locally
+    and is not cached. -> how many were asked."""
+    from tribonian import case2md, citefind, keystore, tconfig
+    want, seen = [], set()
+    for c in citefind.find(text):
+        key = (c.vol, c.rep, c.page)
+        if c.kind != "full" or key in seen or "WL" in c.rep or "LEXIS" in c.rep:
+            continue
+        seen.add(key)
+        if any(con.execute("SELECT 1 FROM cites WHERE volume=? AND reporter=? AND page=?", (c.vol, r, c.page)).fetchone()
+               for r in c.reps) or _online_cached(key) is not None:
+            continue
+        want.append(key)
+    tok = keystore.lookup()[0] if tconfig.online() else ""
+    if not want or not tok or case2md.budget_left() < 1:
+        return 0
+    want = want[:250]                            # the endpoint looks up at most 250 citations a request
+    text, starts = "", []
+    for key in want:
+        starts.append(len(text))
+        text += " ".join(key) + "; "
+    hits = case2md.call(case2md.API + "/citation-lookup/", tok, {"text": text}, soft=(400, 403, 404), max_wait=90)
+    if hits is case2md.SKIPPED:                           # the hour's (or day's) requests are used: build without it, cache nothing,
+        return 0                                 # so a later build asks again; a batch build must not sleep for an hour
+    hits = hits or []
+    found = {}
+    for h in hits:
+        at = h.get("start_index")
+        i = max((n for n, s in enumerate(starts) if at is not None and s <= at), default=None)
+        if i is not None and h.get("status") in (200, 300):
+            found.setdefault(i, []).extend(
+                {k: cl.get(k) for k in ("id", "case_name", "case_name_short", "case_name_full", "date_filed",
+                                        "citation_count", "citations", "absolute_url")} for cl in h.get("clusters") or [])
+    for i, key in enumerate(want):
+        _ONLINE[key] = found.get(i, [])
+        p = _online_path(key)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"stamp": time.time(), "clusters": _ONLINE[key]}, ensure_ascii=False), encoding="utf-8")
+    return len(want)
+
+
+def _online_cands(con, cands, vol, rep, page):
+    """The cases CourtListener has online at this citation (prefetch_online), as candidates. Their names, dates and
+    cites come from the lookup, since the local data does not have them."""
+    for cl in _online_cached((vol, rep, page)) or []:
+        cid = cl.get("id")
+        if not isinstance(cid, int):
+            continue
+        if not _info(con, cid)[0]:
+            names = " ".join(cl.get(k) or "" for k in ("case_name", "case_name_short", "case_name_full"))
+            _CINFO[cid] = (cl.get("case_name") or cl.get("case_name_full") or "", _ascii(names).lower(),
+                           cl.get("citation_count") or 0, (cl.get("date_filed") or "")[:4], "")
+            _OWN[cid] = [(str(x.get("volume")), x.get("reporter"), str(x.get("page"))) for x in cl.get("citations") or []]
+        _cand(con, cands, cid).add("online", "%s %s %s" % (vol, rep, page))
+
+
+def score_full(con, vol, reps, page, before, after, found=None, in_doc=None):
+    """A full case cite ("494 U.S. 872") -> citescore.Verdict. reps: the reporter as written and its spellings.
+    in_doc: (cluster id, first page) of the case this document cited in full in this volume, for a page written
+    without "at" ("554 U.S. 634" after Heller, 554 U.S. 570)."""
     from tribonian import citescore
     rep = next((r for r in reps if con.execute("SELECT 1 FROM cites WHERE volume=? AND reporter=? AND page=?", (vol, r, page)).fetchone()), reps[0])
     written = _written(before, after, rep, con)
@@ -1389,6 +1505,13 @@ def score_full(con, vol, reps, page, before, after, found=None):
             other = con.execute("SELECT volume, reporter, page FROM cites WHERE cluster_id=? AND page=? AND reporter != ?",
                                 (r[0], page, rep)).fetchone()
             _cand(con, cands, r[0]).add("parallel", " ".join(other) if other else page)
+    if not cands:                                # not in the local data: CourtListener online (prefetch_online)
+        _online_cands(con, cands, vol, rep, page)
+    if not cands and in_doc and isinstance(in_doc[0], int) and str(in_doc[1]).isdigit() and page.isdigit() \
+            and int(in_doc[1]) < int(page) and in_doc[0] != found:      # inside the case cited in full: a missing "at"
+        c = _cand(con, cands, in_doc[0]).add("in_doc").add("no_at", "%s %s %s" % (vol, rep, in_doc[1]))
+        c.fix = "%s %s at %s" % (vol, rep, page)
+        _pin_line(con, c, vol, rep, page, in_doc[1])
     if isinstance(found, int):
         _cand(con, cands, found).add("earlier")
     elif found:                                  # a RECAP docket found for it earlier: ("docket", id)
@@ -1594,7 +1717,8 @@ def authorities(con, text):
         if con is not None:                            # by points (score_full), as the PDF's tints are
             end = CITE_RE.match(t, pos)
             v = score_full(con, vol, list(c.reps), page, t[max(0, pos - 160):pos], t[end.end():end.end() + 160] if end else "")
-            cid = v.target if v.status in ("ok", "pink") and isinstance(v.target, int) else None
+            cid = v.target if v.status in ("ok", "pink") and isinstance(v.target, int) and not v.winner.has("online") \
+                else None                      # (a case only online has no local record for the table)
         if cid is None:
             miss["%s %s %s" % (vol, rep, page)] += 1
             last = (None, pos)

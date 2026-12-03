@@ -47,7 +47,8 @@ def section_html(node):
     for i, p in enumerate(paras):
         e = html.escape(p, quote=False)
         if i == 0:
-            m = re.match(r"(§\s*[\w.-]+\.\s+)", p)
+            # "§ 11-a. Acquisition." and the Penal Law's "§ 265.02 Criminal possession ...", no period after the number
+            m = re.match(r"(§\s*\d+[A-Za-z]?(?:[-.](?:\d+[A-Za-z]*|[A-Za-z]+))*\.?\s+)", p)
             t = _ws(node.get("title") or "")
             cut = t.endswith("...")                 # the API truncates long titles to ~100 chars + "..."
             t = t[:-3].rstrip() if cut else t

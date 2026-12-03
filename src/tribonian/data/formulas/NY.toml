@@ -51,8 +51,9 @@ types = [["num.", "lower."], ["lower.", "lower", "num."], ["roman_lower", "lower
 tags  = ["subsection", "paragraph", "subparagraph", "clause"]
 
 [NY.laws.sections]
-# opening run "§ 11-a.  Acquisition." (the extractor bolds "§ N. <node title>.")
-match = '^§\s*(?P<num>\d+[A-Za-z]?(?:[-.]\d*[A-Za-z]*)*)\.\s*(?P<heading>.*)$'
+# opening run "§ 11-a.  Acquisition." (the extractor bolds "§ N. <node title>."); the Penal Law has no period
+# after its decimal numbers: "§ 265.02 Criminal possession of a weapon in the third degree."
+match = '^§\s*(?P<num>\d+[A-Za-z]?(?:[-.](?:\d+[A-Za-z]*|[A-Za-z]+))*)(?:\.\s*|\s+|$)(?P<heading>.*)$'
 bold  = true
 scope = "title"
 

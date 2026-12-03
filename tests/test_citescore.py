@@ -31,13 +31,16 @@ CLUSTERS = [  # id, name, short, full, citations, docket, filed, court
     (17, "State v. . Manuel", "", "", 0, 17, "1838-12-05", "nc"),       # 20 N.C. in two page numberings
     (18, "State v. Manuel", "", "", 0, 18, "1838-12-15", "nc"),
     (19, "Dodson v. Mock", "", "", 0, 19, "1838-12-15", "nc"),
+    (20, "State v. Chandler", "", "", 0, 20, "1850-05-15", "la"),        # CourtListener: "5 La. 489"
+    (21, "Chandler v. Spear", "", "", 0, 21, "1850-06-01", "la"),
+    (22, "District of Columbia v. Heller", "", "", 9000, 22, "2008-06-26", "scotus"),
 ]
 CITES = [(1, "562", "U.S.", "1060"), (2, "562", "U.S.", "1060"), (3, "369", "F. Supp. 2d", "54"),
          (4, "354", "F.3d", "1110"), (5, "354", "F.3d", "1110"), (6, "5", "Va.", "482"), (6, "1", "Call", "555"),
          (7, "3", "Va.", "44"), (8, "3", "Va.", "39"), (9, "69", "U.S.", "366"), (10, "69", "U.S.", "369"),
          (11, "538", "U.S.", "11"), (12, "538", "U.S.", "63"), (13, "140", "S. Ct.", "2103"), (14, "140", "S. Ct.", "1101"),
          (15, "975", "F.3d", "488"), (16, "562", "U.S.", "1095"), (17, "20", "N.C.", "144"), (18, "20", "N.C.", "20"),
-         (19, "20", "N.C.", "146")]
+         (19, "20", "N.C.", "146"), (20, "5", "La.", "489"), (22, "554", "U.S.", "570")]
 
 
 def db():
@@ -50,12 +53,12 @@ def db():
     con.executemany("INSERT INTO dockets VALUES(?,?,?,?,?)", [(r[5], r[7], "", r[1], r[6]) for r in CLUSTERS])
     con.executemany("INSERT INTO cites VALUES(?,?,?,?)", CITES)
     con.executemany("INSERT INTO courts VALUES(?,?)", [("med", "D. Me."), ("ca9", "9th Cir."), ("ca5", "5th Cir."),
-                                                       ("va", "Va."), ("nc", "N.C."), ("scotus", "SCOTUS")])
+                                                       ("va", "Va."), ("nc", "N.C."), ("la", "La."), ("scotus", "SCOTUS")])
     return con
 
 
 def fresh():
-    for cache in (S._CINFO, S._OWN, S._BYNAME, S._STARTS, S._VOLDATES, S.FOUND, S._COURTS):
+    for cache in (S._CINFO, S._OWN, S._BYNAME, S._STARTS, S._VOLDATES, S.FOUND, S._COURTS, S._ONLINE):
         cache.clear()
 
 
@@ -101,6 +104,14 @@ class Jouppi(unittest.TestCase):
     def setUp(self):
         fresh()
         self.con = db()
+        import tempfile
+        from unittest import mock
+        from tribonian import case2md
+        tmp = tempfile.TemporaryDirectory()             # no online lookups cached in the real work folder
+        self.addCleanup(tmp.cleanup)
+        p = mock.patch.object(case2md, "CASES", Path(tmp.name))
+        p.start()
+        self.addCleanup(p.stop)
 
     def full(self, vol, rep, page, before, after=""):
         return S.score_full(self.con, vol, [rep], page, before, after)
@@ -157,6 +168,55 @@ class Jouppi(unittest.TestCase):
             citemarks.AUDIT = True
         self.assertIn("Cites not resolved", citemarks.section_tex(lambda t: t))
 
+    def test_government_party(self):             # "State v. Chandler": a government party says which side Chandler is on
+        v = self.full("5", "La. Ann.", "489", "concealed weapons. State v. Chandler, ", ", 490 (1850).")
+        self.assertEqual((v.status, v.target), ("ok", 20))
+
+    def test_missing_at(self):                   # "554 U.S. 634" after Heller, 554 U.S. 570: a page of Heller
+        v = S.score_full(self.con, "554", ["U.S."], "634", "worth insisting upon.” ", ". The Court", in_doc=(22, "570"))
+        self.assertEqual((v.status, v.target), ("pink", 22))
+        self.assertIn("likely typo for 554 U.S. at 634", v.why)
+        fresh()                                  # found another way (here: earlier in the build), the same
+        v = S.score_full(self.con, "554", ["U.S."], "634", "worth insisting upon.” ", ". The Court", found=22)
+        self.assertEqual((v.status, v.target), ("pink", 22))
+
+    def test_regnal_statutes(self):              # "19 Hen. 7, c. 4" is a statute, not a case
+        from tribonian import citefind
+        self.assertEqual(citefind.find("crossbows. 19 Hen. 7, c. 4 (1504); Statute of Northampton, 2 Edw. 3, c. 3.",
+                                       "patterns"), [])
+
+    def test_docket_court_only(self):            # "(1st Cir.)" names the court; no date needed to look it up
+        self.assertEqual(S.COURT_LEAD_RE.match(" (1st Cir.). One decorated").group(1).strip(), "1st Cir.")
+
+    def test_online(self):                       # not in the local data; CourtListener has it online
+        S._ONLINE[("120", "F.4th", "223")] = [{"id": 99001, "case_name": "Andrew Hanson v. District of Columbia",
+                                                "date_filed": "2024-10-29", "citation_count": 4,
+                                                "citations": [{"volume": 120, "reporter": "F.4th", "page": 223}]}]
+        v = self.full("120", "F.4th", "223", "magazines), with Hanson v. District of Columbia, ", ", 232 (D.C. Cir. 2024)")
+        self.assertEqual((v.status, v.target), ("ok", 99001))
+        self.assertTrue(v.winner.has("online") and v.winner.has("name_both"))
+
+    def test_prefetch(self):                     # one request for every cite the local data lacks; cached after
+        from unittest import mock
+        from tribonian import case2md, keystore, tconfig
+        asked = []
+        def call(url, tok, data=None, soft=False, max_wait=None):
+            asked.append(data["text"])
+            return [{"citation": "120 F.4th 223", "start_index": 0, "status": 200,
+                     "clusters": [{"id": 99001, "case_name": "Hanson v. District of Columbia"}]},
+                    {"citation": "145 S. Ct. 1534", "start_index": 15, "status": 404, "clusters": []}]
+        import tempfile, pathlib
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(case2md, "call", call), \
+                mock.patch.object(case2md, "CASES", pathlib.Path(d)), mock.patch.object(case2md, "budget_left", lambda: 99), \
+                mock.patch.object(keystore, "lookup", lambda: ("tok", "test")), mock.patch.object(tconfig, "online", lambda: True):
+            text = "Hanson, 120 F.4th 223 (2024); Snope, 145 S. Ct. 1534 (2025); Riley, 573 U.S. 373; Heller, 554 U.S. 570."
+            self.assertEqual(S.prefetch_online(self.con, text), 3)      # 554 U.S. 570 is local: not asked
+            self.assertEqual(asked, ["120 F.4th 223; 145 S. Ct. 1534; 573 U.S. 373; "])
+            self.assertEqual([c["id"] for c in S._online_cached(("120", "F.4th", "223"))], [99001])
+            self.assertEqual(S._online_cached(("145", "S. Ct.", "1534")), [])
+            S._ONLINE.clear()
+            self.assertEqual(S.prefetch_online(self.con, text), 0)      # the disk cache answers now
+
     def test_abbreviated_name(self):             # "Servs." finds no "Services"; June Medical's own orders do not compete
         v = self.full("591", "U.S.", "299", "weighed.’” June Med. Servs. v. Russo, ", ", 348 (2020) (Roberts, C.J.)")
         self.assertEqual((v.status, v.target), ("ok", 13))
@@ -206,6 +266,9 @@ class Links(unittest.TestCase):
         self.assertTrue(S.party_has("ntpsa", "noem v. national tps alliance"))
         self.assertTrue(S.party_has("cbp", "gerardo serrano v. u.s. customs and border"))
         self.assertFalse(S.party_has("dale", "phillips v. pembroke real estate, inc."))
+        self.assertTrue(S.party_has("national", "nat'l ass'n for gun rights v. lamont"))   # the caption abbreviated
+        self.assertTrue(S.party_has("assn", "nat'l ass'n for gun rights v. lamont"))
+        self.assertFalse(S.party_has("county", "smith v. jones co."))
 
 
 if __name__ == "__main__":

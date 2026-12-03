@@ -178,8 +178,15 @@ def find(text, how=None):
     for c in cs:                                # overlapping finds (an Id. inside a supra's name): the first, longest
         if out and c.start < out[-1].end:
             continue
+        if c.kind == "full" and REGNAL_RE.match(text, c.end):
+            continue                            # "19 Hen. 7, c. 4": an English statute by regnal year, not a case
         out.append(c)
     return out
+
+
+# A chapter right after a "cite" makes it a statute by regnal year ("2 Edw. 3, c. 3", "33 Hen. 8, ch. 6"): Hen., Edw.
+# and Rich. are also reporters (Hening, Edwards, Richardson).
+REGNAL_RE = re.compile(r",?\s*(?:c|ch|cap)\.\s*\d")
 
 
 # ---------------------------------------------------------------- Id. and supra
