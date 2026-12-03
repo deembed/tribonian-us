@@ -200,7 +200,7 @@ class Jouppi(unittest.TestCase):
         from unittest import mock
         from tribonian import case2md, keystore, tconfig
         asked = []
-        def call(url, tok, data=None, soft=False):
+        def call(url, tok, data=None, soft=False, max_wait=None):
             asked.append(data["text"])
             return [{"citation": "120 F.4th 223", "start_index": 0, "status": 200,
                      "clusters": [{"id": 99001, "case_name": "Hanson v. District of Columbia"}]},

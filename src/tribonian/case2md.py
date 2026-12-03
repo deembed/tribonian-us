@@ -48,6 +48,7 @@ SIG_LINES = 8          # a signature block longer than this, or crossing a page,
 PDFLATEX_TIMEOUT = int(os.environ.get("PDFLATEX_TIMEOUT") or 1800)   # seconds per pass; a TeX loop must not hang a build worker
 
 
+SKIPPED = object()      # call(max_wait=...): the request was not made, the limits would have meant a longer wait
 USED = 0               # API requests made by this process (reported at exit)
 
 
@@ -60,7 +61,7 @@ def _report_usage():
 atexit.register(_report_usage)
 
 
-def throttle(url=""):
+def throttle(url="", max_wait=None):
     """Wait until one more request fits in every window; if the DAY is used up,
     stop cleanly instead (everything is cached, so rerunning the same command
     later picks up where this stopped). Request times persist in cases/_api_log.json
@@ -87,8 +88,10 @@ def throttle(url=""):
             with open(CASES / "_api_history.tsv", "a", encoding="utf-8") as h:
                 h.write("%s\t%s\t%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)), cmd,
                                            urllib.parse.urlparse(url).path.replace("/api/rest/v4", "")))
-            return
+            return True
         wait, win = max(waits)
+        if max_wait is not None and wait > max_wait:
+            return False                         # the caller can do without this request: skip it, don't sleep
         if win == WINDOWS[-1]:
             sys.exit("Daily API limit reached (%d requests in 24 h). Rerun the same command after %s; "
                      "it resumes from the cache." % (LIMITS[-1], time.strftime("%a %H:%M", time.localtime(now + wait))))
@@ -118,12 +121,13 @@ def token():
     return t
 
 
-def call(url, tok, data=None, soft=False):
+def call(url, tok, data=None, soft=False, max_wait=None):
     """GET url (or POST when data is a dict); return parsed JSON.
     Paces itself, waits and retries when rate-limited. soft=True: a 404 returns None;
     soft=(403, 404): any of those codes does.
     Offline data mode (tribonian --mode offline, data_mode, the GUI's selector): no request is made; a soft call
-    returns None (the caller goes on with what is local), any other stops the command with the reason."""
+    returns None (the caller goes on with what is local), any other stops the command with the reason.
+    max_wait: seconds this request may wait for the rate limits; past that it is not made and call returns SKIPPED."""
     global OFFLINE_NOTED
     if not tconfig.online():
         if soft:
@@ -135,7 +139,8 @@ def call(url, tok, data=None, soft=False):
                  "(or lite / api), or pick another mode in the GUI's top bar." % urllib.parse.urlparse(url).path)
     body = urllib.parse.urlencode(data).encode() if data else None
     for attempt in range(5):
-        throttle(url)
+        if throttle(url, max_wait) is False:
+            return SKIPPED
         if PAUSE:
             time.sleep(PAUSE)
         req = urllib.request.Request(url, data=body, headers={
@@ -1908,7 +1913,7 @@ def editorial_tex(meta):
         paras = [esc(p, "tex") for p in paras if p]
         if paras:
             parts.append("\\textbf{%s.} {\\footnotesize\\itshape (editorial, not part of the opinion)}\\par\\vspace{2pt}%s"
-                         % (title, "\\par\\vspace{2pt}".join(paras)))
+                         % (title, "\\par\\vspace{2pt}\n".join(paras)))    # a line each: TeX reads at most 200,000 characters a line (Kendall's 1838 summary is 215,000)
     if not parts:
         return ""
     return ("\\pdfbookmark[1]{Reporter's summary and syllabus}{editorial}\n"
@@ -2884,7 +2889,7 @@ def run_pdflatex(tex_path, out_dir):
         if r.returncode or not pdf.exists():
             shutil.copy(Path(work) / (stem + ".log"), tex_path.with_suffix(".log"))
             print("FAIL pdflatex (see build/%s.log)\n%s" % (stem, "\n".join(
-                l for l in r.stdout.splitlines() if l.startswith("!"))[:600]))
+                l[l.index("!"):] for l in r.stdout.splitlines() if re.match(r"(\[\d+\]\s*)*!", l))[:600]))   # "[41]! Unable to read an entire line"
             return None
         shutil.copy(pdf, out_dir / pdf.name)
         return out_dir / pdf.name

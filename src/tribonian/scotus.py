@@ -1408,7 +1408,7 @@ def _typo(rep):
 # cites with no case at their citation locally are looked up on CourtListener's citation-lookup API, all of them in
 # one request per build (up to 250), before the PDF is marked (prefetch_online). Results are kept in
 # cases/api/citations/: a citation found, for good; one not found, for 30 days. Offline mode, no token, or no API
-# requests left today: nothing is asked, and what is cached still counts.
+# requests left today, or the hour's used up (it would mean sleeping): nothing is asked, and what is cached still counts.
 ONLINE_TTL = 30 * 86400
 _ONLINE = {}                     # (volume, reporter, page) -> [cluster dict], [] when looked up and not found
 
@@ -1455,7 +1455,10 @@ def prefetch_online(con, text):
     for key in want:
         starts.append(len(text))
         text += " ".join(key) + "; "
-    hits = case2md.call(case2md.API + "/citation-lookup/", tok, {"text": text}, soft=(400, 403, 404)) or []
+    hits = case2md.call(case2md.API + "/citation-lookup/", tok, {"text": text}, soft=(400, 403, 404), max_wait=90)
+    if hits is case2md.SKIPPED:                           # the hour's (or day's) requests are used: build without it, cache nothing,
+        return 0                                 # so a later build asks again; a batch build must not sleep for an hour
+    hits = hits or []
     found = {}
     for h in hits:
         at = h.get("start_index")
